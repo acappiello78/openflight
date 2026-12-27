@@ -383,8 +383,19 @@ class SessionLogger:
         measurement: Optional[Dict] = None,
         club_path: Optional[Dict] = None,
         temperature_report: Optional[Dict[str, Any]] = None,
+        fire_record: Optional[Dict[str, Any]] = None,
+        trigger_aim: Optional[Dict[str, Any]] = None,
+        no_ball: Optional[Dict[str, Any]] = None,
     ):
-        """Log the TI raw-dump reference and complete LCMF evidence."""
+        """Log the TI raw-dump reference and complete LCMF evidence.
+
+        ``fire_record`` is the dump's fire record (firmware 1.0.5): why the
+        self-trigger fired. ``trigger_aim`` is where it aimed (#386,
+        iwr6843.trigger_aim.shot_aim): the destination's source, the locked
+        and tape bins, the leads, the offset and the range correction.
+        ``no_ball`` is the board's no-ball verdict and what the kiosk made of
+        it (#425, outward_line.no_ball_decision); None without a verdict.
+        """
         if not self.enabled:
             return
         self._write_entry(
@@ -407,8 +418,23 @@ class SessionLogger:
                 "measurement": measurement,
                 "club_path": club_path,
                 "temperature_report": temperature_report,
+                "fire_record": fire_record,
+                "trigger_aim": trigger_aim,
+                "no_ball": no_ball,
             },
         )
+
+    def log_iwr_ops_comparison(self, record: Dict[str, Any]) -> None:
+        """Log the OPS-versus-IWR speed comparison for one shot (openflight.iwr6843.ops_compare)."""
+        if not self.enabled:
+            return
+        self._write_entry("iwr_ops_comparison", dict(record))
+
+    def log_late_window(self, *, shot_number: int, record: Dict[str, Any]) -> None:
+        """Log the open-flight late looks, measured after the shot was published."""
+        if not self.enabled:
+            return
+        self._write_entry("late_window", {"shot_number": shot_number, **record})
 
     def log_config_change(self, config: Dict[str, Any], source: str = "user"):
         """Log a radar configuration change."""

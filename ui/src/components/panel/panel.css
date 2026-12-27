@@ -515,6 +515,11 @@
   padding: 0 32px;
 }
 
+.live-panel__practice {
+  color: var(--color-warning);
+  font-weight: 600;
+}
+
 .live-panel__empty-title {
   font-size: clamp(3.5rem, 16vh, 7rem);
   line-height: 0.95;
@@ -1093,6 +1098,28 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* Two short settings side by side (Theme | Sounds). */
+.menu-sheet__row {
+  display: flex;
+  gap: 12px;
+}
+
+.menu-sheet__row > .menu-sheet__section {
+  flex: 3;
+  min-width: 0;
+}
+
+/* Theme gets the wider share: its labels are the long ones (OSCURO, SOMBRE),
+   the other side holds On / Off. */
+.menu-sheet__row > .menu-sheet__section:first-child {
+  flex: 5;
+}
+
+/* A shared row is narrow: the default side padding would clip those labels. */
+.menu-sheet__row .segmented-control__button {
+  padding-inline: var(--space-xs);
 }
 
 .menu-sheet__section-title {

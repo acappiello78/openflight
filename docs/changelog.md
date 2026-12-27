@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **A tone when the radar is ready for the next shot (#474).** With `--debug`
+  the IWR6843 reads each capture back for 7-9 seconds and sees no swing until
+  it is armed again. The UI now plays two low pips at that moment, after a
+  shot and after a trigger rejected as not a shot, next to the unchanged
+  rising chirp for a shot. The server sends a new `radar_ready` socket event
+  when the board is armed again after a readback. Menu → Sounds turns both
+  tones off for that device, and a browser that holds audio back until the
+  page is tapped says so.
 - **Per-profile club visibility.** Each profile can now hide clubs it doesn't
   carry from the club picker, via a new clubs button (🏌) on its card in the
   Profiles panel. Pick which clubs show and save; the picker filters down to
@@ -27,6 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only its `trigger_event`; its samples now go to a `rejected_capture` entry,
   at most 200 per session (~10 MB), so false triggers and missed shots can be
   replayed. Cloud sync uploads them only in raw mode.
+- **New bay measures move the radar board.** Applying other measures in the
+  kiosk reconfigures the running IWR6843 (capture windows, ball fit heights,
+  tracker limits and the self-trigger's bin); it takes a few seconds, and a
+  board that refuses them keeps the previous setup.
+- **`--iwr6843-host-angles`** shows the Pi's LCMF-v1 launch angles from the
+  `--debug` readback when it accepts the shot; the board's fill the rest.
 - **Bay measures at kiosk start.** With the IWR6843 enabled, the kiosk asks
   for the bay's measures before the first shot, by touch, without a restart
   or SSH. Ball and net are taped from the bottom edge of the radar front, the
@@ -48,6 +62,883 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resets the camera's reference ball. The measures last until OpenFlight
   restarts; the command-line values, with a mat height of 0, apply again
   then.
+- **Docs: the IWR6843 firmware tunables table.** Constants → IWR6843
+  firmware tunables lists all 52 constants a replay may override, with the
+  firmware's default, the sweep range and what each does, generated from the
+  registry (`uv run python -m openflight.iwr6843.tunables --docs`). A test
+  fails when it falls behind the C defaults.
+- No-ball verdict prototype (#425): `openflight.iwr6843.outward_line` looks for anything leaving the tee outward at ball speed in a dump's MTI map, and `scripts/analysis/no_ball_replay.py` scores it. Clean on labelled swings (0 of 71 real shots lost, 5 of 5 no-ball swings caught).
+- **The board's no-ball verdict (#425).** The firmware runs the search in C
+  (`l3_outward.c`, `triggerLog outward`) on the frozen ring once a shot has
+  its result. The kiosk logs the verdict beside the OPS fallback
+  (`iwr6843_capture.no_ball`), which keeps a ball too slow for the radar
+  to see (under 15 m/s) or faster than its club (smash 1.0-2.4).
+  `--iwr6843-no-ball-practice`, off by default, labels the rest a practice
+  swing on the Live screen and sends it to no simulator.
+- **IWR6843 firmware: ball search at RESULT (#389).** The line the no-ball
+  verdict finds leaving the tee becomes the shot's ball track when its points
+  share one Doppler and the live tracker's launch is not already on it
+  (`l3_ball_line.c`, in `triggerLog outward`): the board builds the launch
+  and the result again from the line's points, the impact fit included,
+  and the kiosk reads the result again. Replaying the 590 shared captures, launches go from 188 to
+  204 of 327 real shots, ball speeds more than 10 mph off a monitor or the
+  OPS from 35 to 20, launches on the hand-labelled ball from 93 of 119 to
+  119 of 132; launches on the 299 captures without a ball stay at 18. Not
+  run on a board yet.
+- **IWR6843 firmware 1.0.6: ball speed from the Doppler (#453).** At RESULT
+  the board's ball speed is the median of the settled points' Doppler speeds
+  (`l3_ball_track_doppler_speed`), each divided by the cosine between the
+  fitted flight line and its line of sight. The range rate still names the
+  alias and stays beside it as `radial`. A ball launched upward is seen from
+  below its line, so the Doppler alone read 3 mph under the monitors. The
+  correction uses the fitted VLA and takes the HLA as 0: the fitted HLA moved
+  the speed 4.8 mph on a session whose azimuth is off. Without a VLA the speed
+  is the line-of-sight Doppler, flagged `radial` as before; under three
+  settled points the range walk's speed stays.
+  Replayed over the 590 shared captures: beside a launch monitor (28 launches
+  within 20 mph of it) the median error went from 4.3 to 1.3 mph and 23 are
+  within 2 mph (7 before). Against the OPS on meiguopiwang's 2026-12-11 set,
+  which nothing was tuned on, 43 of 44 are within 5 mph (32 before) and none
+  is over 10 (4 before); it reads 2.3 mph under the OPS there. A track that
+  is not the ball still gives a wrong speed. `triggerLog shot`'s `launch`
+  line gains `doppler=N`, the points the speed is from.
+- **IWR6843 firmware 1.0.6: the board reports a launch angle on about twice
+  as many shots (#452).** Four changes to the ball's angles. A ball faster than
+  62.7 m/s (140 mph) no longer takes a wrong TDM alias on every point. Every
+  ball point's channels are kept and its angles estimated again at RESULT
+  with the launch's speed naming the alias (`l3_ball_angles.c`): a track's
+  first points had too rough a range rate for it, and 16 of 38 such angles
+  on the TrackMan sessions were tens of degrees off. The direction fit
+  judges the VLA on the elevations' scatter and the HLA on the azimuths'
+  instead of pooling them, so noisy azimuths cost the HLA, not the VLA. And
+  it searches no lower than -2 degrees (`ball.fit.vlaMinRad`, was -10): a
+  dive puts the ball under the floor, and that ball's mirror image climbs
+  like a real low launch, so 11 launches of 4 to 9 degrees came out at -9
+  degrees or stopped on the limit. A `vla_min` fit now means elevations
+  under a level launch's: the tilt, the mount heights or returns off the
+  floor.
+  Replayed over all 590 shared captures, the angles the kiosk would show
+  went from 59 to 126. Beside a monitor (TrackMan, TopTracer; 112 reference
+  shots) from 12 to 25, 17 of them within 2 degrees and 1 over 5, as before.
+  On the 2026-11-01 studio set 4 of the 5 shown are on tracks that the hand
+  labels say are not the ball. The HLA is reported on slightly fewer shots
+  (64 to 61): only where the azimuths pin it. `triggerLog shot` prints a
+  `ballangles` line.
+- **IWR6843 firmware 1.0.6: `Triggered` goes out first (#386).** The
+  notice jumps ahead of debug lines already queued and is never dropped for
+  them (`l3_notice.c`), and the `ball status` and `stats` replies yield before
+  each line, so a notice waits for at most one line instead of a whole reply
+  (a `stats` reply took ~7.9 ms). The kiosk warns at
+  startup when the self-trigger runs with `--sound-pre-trigger` below 16.
+- **The dump viewer shows the board's fire record (#386):** why it fired,
+  the floor and threshold, where it aimed and the locked ball, the fire on
+  the timeline and the board's club points on the range map; and the
+  shot's `trigger_aim` from the session log.
+- **The dump viewer replays a dump as the board ran it (#386).** Its replay
+  no longer assumes a ball locked at bin 32: with no lock it aims at the
+  tee, like the kiosk's default `--iwr6843-ball-detector off`. A dump with a
+  fire record fills the tee bin, SNR, locked ball and follow lead from it
+  (a folder manifest still wins), and the form has a follow lead input.
+- **The dump viewer replays with the rig's mount heights (#431).** The ball
+  fit used the firmware defaults (radar 0.152 m, ball 0.04 m) whatever the
+  rig. It now takes the radar and ball heights from the page, then the
+  session log, then the board calibration; heights outside 0.02-0.6 m keep
+  the firmware's default, as the board does. The fit and the swing zone use
+  the same values, and a "mount" chip shows them and where each came from.
+- **The dump viewer shows more of what a dump carries.** A "Static scene"
+  card draws the board's clutter map (dump v10+: what stands still in each
+  bin), with the fire record's strongest return per bin since arming. From
+  the fire record: the board's predicted impact on the range map, its tee
+  band and trigger region, how many frames the floor was built over, and the
+  end and ball-leave rules.
+- **`trigger_dest_matrix.py --settings snr`** replays SNR 1, 2, 3, 5 and 7 at
+  the kiosk's bin, with and without club minimum confidence 0.4.
+- **A range correction for the self-trigger's aim (#386).** The calibration
+  JSON's `range_correction_m` (or `--iwr6843-range-correction-m`) aims the
+  trigger at tape + array depth + the board's range bias + the correction,
+  with no lead or offset. Without one the correction is the typical 0.03 m
+  (the leftover on Max's and Mathijs's rigs) and the startup log says so.
+  The old 2-bin lead and 0.2 m default offset are gone: they stood in for the
+  bias and the correction, and the new aim lands on the same bin on 190 of
+  201 tapes from 1.4 to 2.4 m (one bin further out on the rest). Each shot's `iwr6843_capture` entry
+  and the dump manifest record the aim (`trigger_aim`); the setup banner and
+  the log warn when the locked ball sits more than a bin off the tape bin.
+  `scripts/analysis/tee_range_offset.py` measures the correction and
+  `scripts/analysis/trigger_dest_matrix.py` replays dumps at each aim.
+- **IWR6843 firmware source 1.0.6: a follow lead and the aim in the fire record
+  (#386).** `ball cfg` takes an eighth value, `followLeadBins` (0-8, default
+  0): following the ball detector, the self-trigger aims that many bins short
+  of the locked ball, while the ball itself stays where it was locked. The
+  fire record gains where the trigger aimed (`tee`, `ball` or `fallback`),
+  the locked bin, the lead and how long after its frame `Triggered` was
+  queued; `triggerLog fire` prints them as a `fireaim` line and dumps become
+  version 12. The host reads versions 11 and 12, the replay takes
+  `ReplayConfig.follow_lead_bins`, and the kiosk takes
+  `--iwr6843-follow-lead-bins` (default 0, which sends the same `ball cfg`
+  as before).
+- **IWR6843 firmware 1.0.6 ships in `firmware/releases/`.**
+  `openflight_iwr6843_v1.0.6.bin` (530,244 bytes, SHA-256 `5322614f...75b2`)
+  carries the follow lead and the aim in the fire record (dump version 12),
+  the ball tracker that drops still returns (#429), `Triggered` first, the
+  ball tracker's post-impact floor, ball snr 2.5, the launch that starts on
+  the ball's line and the track that holds the ball alone (#441), and the
+  ball fit's
+  corrected sigmas with the 4 deg limit (#443), the ball angles settled
+  at RESULT with a sigma per launch angle (#452), the ball speed from
+  the Doppler (#453), the no-ball verdict, `triggerLog outward` (#425),
+  and the ball search at RESULT (#389).
+  The kiosk now asks for 1.0.6; `flash_iwr6843.py` flashes it by default.
+- **Labels in the dump viewer's down-the-line view.** With **Annotate tracks**
+  on, the labelled ball and club are drawn beside the firmware's tracks, each
+  point placed with the angles the firmware measures at its frame and range bin.
+- **Dump viewer hover help and a labelling guide.** Every control, view, chip and
+  session row in the dump viewer explains itself on hover, and
+  `docs/iwr6843/dump-viewer.md` covers what each view shows, how to label a
+  capture and which shared datasets to label first.
+- **The flashing guide shows which button is RESET:** the lower of the IWR6843LEVM's
+  two push buttons, with a drawing.
+- **IWR6843 firmware 1.0.5 ships in `firmware/releases/`.**
+  `openflight_iwr6843_v1.0.5.bin` (520,452 bytes, SHA-256 `0a2c9157...7d1d`)
+  carries the fire record, `trackCfg fitGeom` and the `grid_edge` limit report.
+  `flash_iwr6843.py` without an image now flashes the release
+  `firmware/VERSION` names, so it flashes 1.0.5 by default.
+- **IWR6843 firmware 1.0.5: a fire record with each self-trigger (#387).** At
+  the fire the board copies what it fired from: the rule (`range` or `leave`,
+  `crossing` or `end`), the frame, the destination and tee bins, the running
+  floor and threshold and the frames behind them, the trigger and impact
+  settings, the band, the detector's per-bin maximum and the club track's
+  points. Dumps become version 11 and carry it after the clutter map;
+  `triggerLog fire` prints it. The replay starts its trigger floor from it
+  instead of cold, so false triggers can be replayed. The host reads versions
+  up to 11; older dumps are unchanged. The session log's `iwr6843_capture`
+  entry keeps the record as `fire_record`, and the kiosk warns at startup when
+  the board runs firmware older than 1.0.5.
+- **A setup manifest next to the IWR6843 dumps (#383).** Each session that
+  saves dumps writes `manifest_<session id>.json` into the dump folder: the
+  tee and net ranges, the array depth, the radar and ball heights, the tilt
+  and its source, the IWR6843 and OPS243 firmware, the trigger settings, the
+  command line and the OpenFlight commit, plus copies of the calibration JSON
+  and the cfg. `not_measured` lists the values that were defaults, and the
+  kiosk warns about them at startup. The IWR6843 firmware version is now in
+  `session_start` too.
+- **IWR6843 firmware 1.0.5: the ball fit uses the measured mount heights.**
+  The board's ball-direction fit anchored the tee and mirrored the floor
+  reflection at a fixed 0.152 m antenna and 0.04 m ball, whatever the mount.
+  A new `trackCfg fitGeom <radarHeightM> <teeBallHeightM>` sets both (0 keeps
+  a value's default; 0.02-0.6 m otherwise). The kiosk sends the calibration's
+  radar height (or `--iwr6843-radar-height-m`) and `--iwr6843-ball-height-m`
+  at every start next to `trackCfg cal`, and logs them. Firmware before 1.0.5
+  refuses it; the kiosk then warns that the board keeps the defaults. The
+  replay's height tunables now start at 0.02 m, so a recessed 0.0525 m mount
+  is no longer skipped.
+- **IWR6843 firmware 1.0.5: which search limit a `grid_edge` ball fit hit.**
+  `triggerLog shot` now prints `why=grid_edge edge=vla_max` (or `vla_min`,
+  `hla_max`, `hla_min`, two at a corner). The limit points at the cause:
+  `vla_max` floor or net reflections, `vla_min` the tilt or mount heights,
+  `hla_*` walls, the azimuth calibration or the aim. The host replay's launch
+  summary and `evaluate_trajectory_reconstruction.py` report it too, so old
+  dumps can be sorted by limit. The result packet is unchanged.
+- **The IWR6843 antenna depth for another radar front.** The tee and net tapes
+  were turned into range with a fixed 30 mm array depth, measured on the
+  openflight-enclosure#12 radar front. On the enclosure repo's v1 front the
+  array sits about 16 mm deep, which on a 1.55 m tape moves the ball, the
+  self-trigger's watch bin, the tee band and the ball search one bin. Set
+  `array_depth_m` in this board's calibration JSON, or pass
+  `--iwr6843-array-depth-m` (kiosk) or `--array-depth-m` (`calibrate.py`,
+  `test_iwr_firmware.py`). The kiosk logs the depth and its source at startup
+  and in the session log, and the dump viewer reads it back.
+- **Calibration sessions without a sound detector.** `calibrate.py
+  --self-trigger` triggers on the IWR6843 firmware's club track and sends
+  `S!` to the OPS, as the kiosk's `--iwr6843-self-trigger` does, with the
+  kiosk's `--self-trigger-offset-m`, `--self-trigger-bin` and
+  `--self-trigger-snr` tuning, its 16-segment OPS pre-trigger and this
+  board's calibration on the board. It arms the board only once the OPS can
+  take `S!`. `--ops-baud` is new too, for an OPS243 wired to the Pi's UART.
+  Self-trigger builds can now run the calibration session.
+- **IWR6843 swing zone, in replay only.** `firmware/iwr6843/l3_zone.c`
+  judges a club point against a corridor around the tee (along the target
+  line, either side of it, between two heights) and names every limit it
+  breaks. The dump viewer draws the zone and marks points outside it, and
+  `scripts/iwr6843/zone_report.py` reports how many labelled impact points it
+  keeps against stray points. The board's trigger does not use it yet; the
+  limits come from the bench azimuth check first. The viewer now replays with
+  this board's calibration by default, as the kiosk runs.
+- **IWR6843 azimuth bench check** (`scripts/iwr6843/azimuth_check.py`,
+  [procedure](iwr6843/azimuth-check.md)). A reflector at taped lateral
+  offsets and heights, with an empty capture subtracted, is run through the
+  firmware's own angle code. The check reports the lateral and height error
+  at each position, fits the azimuth zero offset (never calibrated before)
+  and reports how a swept reflector's track points land. `--save` stores the
+  offset as `azimuth_offset_rad` in this board's calibration,
+  `~/.config/openflight/iwr6843_calibration.json`, which the board now
+  receives in `trackCfg cal`.
+- **This board's IWR6843 calibration loads by default.** The kiosk,
+  `calibrate.py` and the azimuth check use
+  `~/.config/openflight/iwr6843_calibration.json` when it exists, else the
+  shipped reference; `--iwr6843-cal` / `--cal` still override. The kiosk logs
+  which one it loaded.
+
+### Fixed
+- **The club picker closes on every screen once the club is chosen (#473).**
+  With the UI open on the kiosk and in a browser, choosing the club on one
+  left the opening picker over the Live view on the other until it was tapped
+  there. A `club_changed` event for a club chosen just now (on a screen, a
+  phone or the simulator) carries `selected: true`, and every connected screen
+  closes its club picker on it. The club a screen is sent on connect is not a
+  choice, so the picker still opens on every load.
+- **Dump viewer: each capture replays at its own settings.** Opening a
+  capture saved its session's settings as the user's, so every later capture
+  replayed at the first one's tee, trigger snr, tilt and heights (a Studio
+  shot opened after a Swisscanuck one lost its ball track). Only fields the
+  user changes are kept now. A capture whose log names no `triggerCfg` replays
+  at the kiosk's tape bin (tape + array depth + range bias + correction), not
+  two bins short of it.
+- **IWR6843 setup banner: the tee distance is judged as taped (#385).** The
+  banner compared the radar's range to the ball against a 1.45-1.75 m band
+  aimed at 1.60 m. The radar puts the ball the array depth + range bias +
+  correction (~0.12 m) past the tape, so a 1.8 m tee read "far, move about
+  32 cm closer" and 2.0 m "too far", pushing rigs toward where the OPS
+  saturates (#393). The bands are now tape distances (1.7-2.0 m ideal, advice
+  toward 1.8 m; 1.5-1.7 and 2.0-2.3 m usable), from the same offset the
+  self-trigger aims with (`trigger_aim.radar_minus_tape_m`), and the banner
+  shows the tape distance (`tape_m`).
+- **IWR6843 ball launch angle: honest sigmas, and replays at the board's
+  tilt (#443).** The ball fit's uncertainty used `rms^2 * a / (a - 2)`, one residual
+  per angle and unit weights; each angle is two residuals (azimuth,
+  elevation) and the weights are confidences, so it is now
+  `sum(w r^2) / (2a - 2)`. The old sigma was ~1.5x too wide (its 1-sigma band
+  held 86% of the errors, now ~68%), so the `uncertain` gate refused shots it
+  could take; `maxAngleSigmaRad` goes 3 -> 4 deg with it. The dump viewer
+  replayed at the configured `tilt_deg`; it now uses the session's
+  `board_tilt_deg` (configured plus the enclosure's inclinometer pitch), the
+  tilt the board's fit ran. On meiguopiwang's 12-11 set: angles accepted 7 ->
+  14 of 59, VLA minus the host LCMF median -11.5 -> +0.2 deg, rmse 11.3 -> 3.9,
+  10 of 14 within 3 deg.
+- **IWR6843 ball tracker finds the ball with the tee band on (#441).** After
+  impact the board extracted the ball against a floor frozen from the bins just
+  past the band, where the resting club, feet or mat stand: on Max's 2026-12-03
+  range swings it read ~28x the trigger's, and the departing ball was never
+  extracted. The frozen floor is now the lower of that median and the
+  trigger's floor from before the club came through (`l3_scan_post_floor`,
+  `l3_swing_floor`), the ball tracker's snr default is 2.5 (was 1: at 1 the
+  lower floor let clutter in), and a ball track coasts 3 missed frames instead
+  of 1 (its scan span goes back beyond the band once it is predicted out of
+  the window). Replayed band-on against #421 at each board's own ball snr:
+  Max's 29 labelled balls 4 -> 13 covered (>=80% of frames), 15 -> 7 never
+  found; Cormac's 2 -> 7 covered (false points 43 -> 51); meiguopiwang's
+  2026-12-11 set launches on 5 -> 2 of 37 OPS-rejected fires, launch speed
+  unchanged (25 of 47 within 5 mph of the OPS). Swisscanuck's and the studio's
+  launch speeds stay wrong (>10 mph off TrackMan) either way.
+- **Replays use the ball snr the session ran.** The dump viewer's session
+  context reads `ball_snr` from the session start and any menu change before
+  the capture; replays of recordings scored at the old recordings' 3 hid what
+  the board did.
+- **IWR6843 ball tracker drops still returns (#429, firmware 1.0.6).** A track
+  that stops moving away (the golfer beside the tee) is dropped and the search
+  restarts beyond it, and a launch faster than any ball is refused. Replayed on
+  Max's and Mathijs's range sessions, 7 wrong ball speeds (0.4-18.6 m/s against
+  OPS 24-59 m/s) are gone and 2 shots now match OPS (47.1 vs 45.9, 21.1 vs
+  20.3 m/s); one labelled home swing gains its launch angles. One studio shot
+  moved away from OPS (34.0 to 20.6 m/s against 35.4).
+- **The UI gets the current state when it connects, with python-socketio
+  5.19.1 too.** The server broadcast that state from its connect handler, and
+  that release no longer delivers a broadcast to a client whose connect handler
+  is still running. On a fresh install the UI then got no simulator or battery
+  status until the next update of each, and was not told that the server runs
+  in mock or debug mode. The state is now addressed to the connecting client.
+- **IWR6843 board tilt with an inclinometer.** The board was given only the
+  configured tilt at startup. With an inclinometer, the phone calibration
+  saves that tilt relative to the enclosure, so the board's own ball fit
+  placed the tee and the floor reflection with the enclosure's pitch missing.
+  The inclinometer now starts before the IWR6843, and the board is given the
+  effective tilt (configured tilt plus the inclinometer's stable startup
+  pitch). It is set once, like every board setting: restart the kiosk after
+  moving the rig. Each shot is corrected by what the enclosure moved since.
+- **The IWR6843 mount tilt from the phone or the calibration file is used
+  again (#397).** `--iwr6843-tilt-deg` defaulted to 10°, and a value on the
+  flag always wins, so the saved phone tilt and the calibration JSON's
+  `tilt_deg` were never applied. Tilt moves the launch angle 1:1: a unit
+  mounted at 12° read 2° off. The flag now has no default; unset, the kiosk
+  uses the phone's saved tilt, else the calibration file's.
+- **The self-trigger latency line measures what it says.** It logged
+  `Self-trigger impact -> S!` as the S! time minus the shot's
+  `impact_timestamp`, but that timestamp is the OPS capture's freeze, not
+  impact, so the line was S! -> OPS freeze with its sign flipped (about
+  -2 ms on every shot) and its late-trigger warning could never fire. It now
+  logs `[SERVER] S! -> OPS freeze: X ms` (positive: the OPS froze after S!)
+  and warns when the freeze lands past the OPS pre-trigger window. The value
+  is timestamp noise (0.3 +/- 3.6 ms, n=44, against 0.17 +/- 0.01 ms on the
+  OPS pin in the 2026-11-01 studio session), so it catches gross failures,
+  not latency.
+- **The calibration session keeps the kiosk's OPS pre-trigger.** With the
+  sound detector `calibrate.py` kept 12 of the OPS buffer's 32 segments before
+  the trigger while the kiosk keeps 16, so a calibration captured the ball
+  differently from the shots it calibrated. Both now take the split (16 for
+  the sound gate, 24 for the self-trigger) and the self-trigger flags from the
+  same code.
+- **The calibration session uses the kiosk's geometry.** `calibrate.py` took
+  `--tee-m` and `--net-m` as range from the array, while the kiosk takes the
+  same numbers as tapes from the enclosure front and adds the array's 30 mm
+  depth, so a calibration with the kiosk's numbers sat 30 mm short. It now
+  takes them as the kiosk does, and places the capture windows on the tee as
+  the kiosk does instead of using the cfg's fixed ones.
+- **Self-triggered shots get the board's launch angles and club path.** The
+  host read `triggerLog result` within milliseconds of the `Triggered`
+  notice, while the post-impact tail was still landing, so the board answered
+  `ready=0` and the shot had no onboard result: vertical launch fell back to
+  the estimate and horizontal launch and club path never showed. After a
+  self-trigger the host now reads the result again until it is ready, for at
+  most twice the cfg's post tail plus 100 ms from the notice (160 ms on the
+  default profile), and logs how long it took or, when it never came, the
+  shot machine's state. A sound-gate edge still reads once. The OPS `S!` is
+  sent before the wait and is not delayed. No firmware change.
+- **The IWR6843 guides flash the current firmware.** The flashing guide, the
+  operator guide and the firmware developer guide pointed at
+  `l3_dump_configurable_capture_20260818.bin`, an unversioned image whose
+  documented SHA-256 no longer matched the file. They now flash
+  `openflight_iwr6843_v1.0.4.bin` with its size and SHA-256, and the flashing
+  guide ends by checking the version with `openflight-firmware query`.
+- **IWR6843 `l3dump` now takes a self-trigger's own freeze.** It used to
+  request a second freeze, restarting the post-impact tail, and left the
+  trigger latched. The next `l3release` then timed out on a board that was
+  already running, and the host restarted the radar after almost every
+  `--debug` capture (240 of 244 at the range on 2026-10-29). Needs a firmware
+  image built from this source.
+- **IWR6843 azimuth no longer flips at the ball's elevation.** The firmware
+  read azimuth as TX1 against the plain average of the vertical TX pair, which
+  sits 2 wavelengths apart: that average cancels at 14.5 degrees of elevation
+  and flips sign beyond, throwing the azimuth to the other side of boresight.
+  The radar's pitch puts a club or ball on the ground at 2 m right there. The
+  pair is now brought to its midpoint with the measured elevation first. On
+  the labelled swings, club points near impact within 0.3 m of the club's
+  centre line went from 7% to 70%. Needs a firmware rebuild; the azimuth zero
+  offset is still uncalibrated.
+
+### Changed
+- **IWR6843 ball track holds the ball alone.** Three changes, from four
+  TrackMan shots read frame by frame. The post-impact scan now follows the
+  ball search: after the tracker dropped a still return it searched beyond
+  it, but the scan stayed at the tee band, so a ball past that return was
+  never scored (a topped 5-wood: no launch, now 121.7 mph against TrackMan's
+  119.7). A track's oldest points are dropped once six points follow them and
+  they lie more than 0.5 bins off those points' line (`ball.launchHeadTolBins`,
+  which until now only kept them out of the launch speed): the club's
+  follow-through at acquisition no longer reaches the impact fit's ball out
+  or the direction fit. And the dump viewer draws points the tracker took and
+  dropped as "ball dropped" crosses, apart from the track; they were drawn as
+  the ball. On the labelled sets, false points on the final track fall
+  75 → 51 (Max 2026-12-03) and 33 → 26 (Cormac), and the impact fit's ball-out
+  time error against the labelled ball line falls from a 3.0 ms median to
+  1.5 ms on Max (consistent verdicts 13 → 20 of 28). Launches: Max 25 → 26 of
+  29, Cormac 28 → 30 of 71, Swisscanuck 18 → 20 of 26, Mathijs 25 → 31 of
+  115; meiguopiwang's held-out 2026-12-11 set is unchanged (47 of 59, 32 of 47
+  within 5 mph). Needs a firmware rebuild.
+- **IWR6843 ball launch speed starts on the ball's line.** A ball track's
+  first points are often a stray beyond the ball or a return taken at
+  acquisition, and the launch speed was fitted from them. The launch now
+  skips the oldest points while each is more than 0.5 bins off the line
+  through the next six (`ball.launchHeadTolBins`; the points stay on the
+  track). Launches within 5 mph of the reference: Max's 2026-12-03 TrackMan
+  9 → 12 of 23, Swisscanuck's 2026-12-10 OPS 2 → 5 of 17, and
+  meiguopiwang's held-out 2026-12-11 OPS 25 → 32 of 47. Needs a firmware
+  rebuild.
+- **IWR6843 array depth default 27 mm (was 30 mm).** `ARRAY_DEPTH_M` is now
+  the openflight-enclosure#12 radar front's CAD depth, as the setup drawing
+  shows; one taped unit read about 30 mm. Tee and net ranges come out 3 mm
+  shorter, which moves a bin only for tapes within 3 mm of a bin edge. A
+  board's `array_depth_m` or `--iwr6843-array-depth-m` still wins.
+- **Self-trigger OPS pre-trigger default is S#16 (was 24).** S#24 (102 ms
+  before `S!`, 34 ms after) dates from the old range gate and a 50 ms notice
+  poll. The OPS needs ~34 ms before the ball, and the latest fire chain (the
+  ball-leave fallback up to ~15 ms after launch, ~1 ms notice, and a measured
+  0.17 ms S! -> OPS freeze) is ~16 ms, so S#16 (68/68 ms) keeps ~18 ms of
+  margin and doubles the post-impact data for ball speed and spin; S#12 would
+  leave about none. Its 68 ms post window also covers more of the triggers
+  that fire 60-70 ms early, which S#24's 34 ms window missed. A lower
+  split is a later tuning step, once more test sessions are in.
+  The kiosk and the calibration session take it from one constant.
+- **The kiosk's IWR6843 launch angles come from the firmware.** Vertical and
+  horizontal launch, club path and attack angle are the board's result packet,
+  read after every capture whether it was self-triggered or sound-triggered.
+  - **Withheld values.** A metric that is missing, implausible or a tee
+    fallback stays empty, and an invalid verdict applies nothing.
+  - **Corrections.** The host adds the aim offset (horizontal launch, club
+    path) and the inclinometer tilt correction (vertical launch, attack angle).
+  - **Readback.** Without `--debug` the ring is no longer read back or saved,
+    so a shot no longer waits on the l3track/l3sparse transfer. With
+    `--debug` the readback still runs, and the host LCMF-v1 and club-path
+    results are logged beside the board's but never published.
+  - **`--debug` reads back the full capture.** Every sample and TX channel is
+    read back, about 7 s per shot on the default profile. The firmware tracker
+    stays configured, so the onboard result matches a kiosk run.
+    `--iwr6843-full-capture` on its own is now refused, because without
+    `--debug` nothing is read back.
+
+- **`--iwr6843-tee-m` must be at least 1.4 m.** A closer tee put the
+  self-trigger's watch region under a metre from the radar, where the
+  golfer's hands and body stand. A smaller value (or NaN) is now a usage
+  error, and the README and setup examples that used 1.372 m now use the
+  1.575 m default. `--iwr6843-net-m` must still be positive.
+
+### Removed
+- **`--iwr6843-onboard-metrics`.** The firmware's metrics always apply now.
+
+### Fixed
+- **IWR6843 enclosure depth is 30 mm, not 0.30 m.** `ARRAY_DEPTH_M` is added to a tape reading from the enclosure front. 0.30 m put the tee about six bins too far: a 1.7 m setting watched 2.0 m. The stock self-trigger bin is now 32 (was 38).
+
+### Added
+- **IWR6843 speed cross-check on every shot.** `shot.iwr6843_ops_check` saves
+  the board's ball and club speeds beside the OPS ones in the `shot_detected`
+  entry, as the same record as the `iwr_ops_comparison` log entry. Each speed
+  gets an `agree`, `disagree` or `unchecked` verdict.
+  - **Tolerance.** It scales with the board's confidence: the base percent
+    divided by the confidence, up to a cap (ball 3% to 9%, club 5% to 15%).
+    These are placeholders, to be retuned from `ops_validation.py`.
+  - **Unchecked.** Below confidence 0.3, with an invalid or missing result,
+    or with either speed missing, the verdict is `unchecked`.
+  - **Saved only.** A disagreement never changes the OPS numbers.
+- **Board club speed fills an OPS gap.** When the OPS finds no club peak, the
+  board's usable club speed is used, and smash follows from it. The new
+  `club_speed_source` (`ops` / `iwr6843`) says where a club speed came from;
+  an OPS club speed is never replaced.
+- **IWR6843 trajectory reconstruction.** The ball's direction is now fitted
+  on the board at RESULT from the departing track, anchored at the tee, and
+  reported with a reason; an uncertainty gate withholds HLA/VLA when the
+  per-point angle scatter leaves the direction ill-determined (with real
+  scatter of about 12 deg elevation and 27 deg azimuth most recorded ball
+  angles read "uncertain"; the published LCMF launch angle is unaffected).
+  A host-only club EKF and smoother reconstructs the club's points for the
+  dump viewer, which draws the raw angle points and the reconstruction
+  together; the club's frozen delivery stays unfiltered. A baseline of
+  scatter and angle reasons over the recordings is in
+  `docs/superpowers/specs/2026-10-01-trajectory-reconstruction-baseline.json`
+  (`scripts/analysis/evaluate_trajectory_reconstruction.py`). Needs a
+  firmware rebuild and reflash; the board image was not built on this host.
+- **Spin feasibility: the rotation-rate scan and label-tracked spin probe.**
+  `scripts/analysis/spin_probe.py --labels` follows the ball along the
+  dump's reviewed label file (it recedes 2-3 bins a frame, so the fixed-bin
+  probe lost it), reports the micro-Doppler spread at the ball in every
+  frame, and scans the ball's detrended echo power over every loop for a
+  once-per-revolution line, with `--reference-rpm` for a launch monitor's
+  number. The scan states its window, revolutions, resolution and floor: a
+  spin is reported only when the window holds 1.5 revolutions (about
+  2000-2500 rpm for the 35-47 ms the ball is in view), and a best fit on
+  the floor is never a reading. On the 34 recorded swings (plain balls, no
+  reference) it claims no line, and the ball is only 3-9 dB over its
+  window's median, so a marked-ball recording with a reference spin is the
+  next step. Detection thresholds are placeholders and say so.
+  `L3_RETAIN_SPIN` now also tags the confirmed flight frames, and
+  `spinFrames` defaults to 16 (was 4) and is capped at 32. The tag only
+  labels frames; nothing retained changes. Needs a firmware rebuild for the
+  new tag.
+- **IWR6843 detect pipeline made cheaper per frame, with the same answers.**
+  The ball detector scans every eighth frame instead of every second, its
+  counts and learning rates rescaled to the same times, and estimates the
+  locked ball's angle only on a new or moved lock and every ~0.5 s. The
+  club's angle left the decision path: the detect task queues the point's
+  channel snapshot and a low-priority angle task estimates it; a fire frame
+  drains the queue after the freeze request so the shot freezes every
+  angle. The angle scan's 161 steering rotors are a table filled once
+  (483 transcendentals an estimate before), and bin scoring reads each
+  sample from the frame once. The per-channel loops moved into a host-tested
+  module (`l3_channels.c`). Every committed recording replays with identical
+  fire frames, club points and angles, delivery, launch and shot. The ball
+  detector's host tests, which had been skipping on machines without cc or
+  gcc, now build with the bundled compiler. `iwr6843_dsp_probe.py
+  --acceptance` runs `verify` then `dss` while you swing and judges them.
+  Needs a firmware rebuild and reflash.
+- **IWR6843 DSS: frames gathered into L2 before scoring.** Scoring in place
+  the DSS read L3 one scattered sample at a time through a 16 KB L1D: 48 us
+  a bin, 2.1x the R4F. It now copies just the window of bins a request
+  reads, row by row, from L3 into L2 in one EDMA transfer on its own
+  instance, and scores from the copy with the same code, bit for bit the
+  in-place answer (host-tested over the recordings). A gather that fails
+  falls back to scoring in place. `trackCfg dsp probe` reports the gather's
+  cost (`dss_prep_us`) and `gathered`, and the probe script's speedup
+  counts it. Needs a firmware rebuild and reflash.
+- **IWR6843 detect timing, and the detector's bin scoring on the DSS.**
+  `triggerLog perf` and the new `triggerLog timing` report when each frame
+  was acquired, taken, scored and decided, and keep two deadlines apart:
+  whether the detect task keeps up with the 3 ms frames (service against
+  the frame interval) and whether any frame outlived its ring slot (the
+  reuse margin). A slot is now checked again after it has been read, and a
+  read the writer overtook is discarded (`stale_read`). `trackCfg
+  detectCore mss|dss|verify` moves only the bin scoring to the DSS (SCORE,
+  results in HS-RAM), or runs both cores at once and compares them bit for
+  bit (`verify`); tracker and trigger stay on the MSS. A DSS that fails a
+  frame has the MSS score it, and three failures in a row latch the MSS.
+  The default stays `mss`. `IWR6843Radar.detect_core()` and
+  `detect_timing()` read them. Needs a firmware rebuild and reflash;
+  unproven on the board until `trackCfg dsp probe` shows `match=1` there.
+- **IWR6843 detect task moving to the DSP: the link, phase 0.** The trigger
+  runs on the R4F and the DSS image has only slept since it first booted.
+  The DSS now answers the MSS over the mailbox, and the IQ16 per-bin scoring
+  is one module (`l3_bin_score.c`) both cores build. `trackCfg dsp ping` and
+  `trackCfg dsp probe [bins]` check on the board that the DSS answers and
+  scores the live ring frame exactly as the MSS does, and time both;
+  `scripts/hardware-test/iwr6843_dsp_probe.py` runs them. Nothing about the
+  trigger changes yet. Needs a firmware rebuild and reflash
+  (`releases/l3_dump_dsp_link_test.bin`).
+- **IWR6843 self-trigger: the ball leaving fires it when the club rules miss.**
+  In the early 2026-08-09 captures the club is invisible for the 3-5 frames
+  before launch, so neither club rule fired on four swings. `l3_leave.c` fires
+  on the first return beyond the tee band's far edge that steps outward at a
+  ball's speed on the next frame, read against the median of the bins beyond
+  the band (the trigger's floor sits above the leaving ball), armed only just
+  after the club reached the band, and only from a return that did not stand
+  there the frame before. Replayed at the kiosk's settings every one of the 34
+  labelled swings now fires, none more than three frames after launch (30
+  within two, from 27); the fallback decides 7, never ahead of a club rule
+  that would have fired first. `triggerLog track` gains a `leave` line. Needs
+  a firmware rebuild and reflash.
+
+### Changed
+- **IWR6843 detector bins are scored on the DSS by default; `mss` is no
+  longer a `detectCore` choice.** `trackCfg detectCore` now takes `dss`
+  (the boot default) or `verify`. The MSS still scores the frames the DSS
+  cannot take (IQ8, `compact16` and `adaptive16` captures, or the link busy
+  or down, counted as `ineligible`), a frame the DSS fails (a `fallback`),
+  and every frame once three failures in a row latch it; choosing `dss`
+  again clears the latch. `dss` is accepted on any capture; `verify` still
+  needs an IQ16 ring and the link. Needs a firmware rebuild and reflash,
+  and the board acceptance (`iwr6843_dsp_probe.py --acceptance`) before it
+  is relied on.
+- **The IWR6843 DSS boots: it keeps the platform's caches.** The DSS image
+  had never run: it died in its BIOS module startups, where the Cache
+  module applied this image's 32 KB L2 cache override (TI's mmw demo keeps
+  the platform's all-SRAM L2). The DSS now reports its boot stage in HS-RAM
+  and in DSSGPREG0 (`trackCfg dsp status`, `trackCfg dsp hw`), which is
+  how this was found. On the board it answers in 22 us and scores the live
+  ring bit for bit as the MSS does (40/40); 27 bins took 1,303 us.
+- **IWR6843 MSS diagnostics moved to HS-RAM.** The detect timing overflowed
+  DATA_RAM; MSS-only diagnostics and CLI scratch now live in HS-RAM's
+  unused lower 29 KB, with the DSS's words reserved in the link. DATA_RAM
+  free: 4,623 B (was 1,475 B).
+- **Self-trigger mode no longer logs sound-trigger lines.** With
+  `--iwr6843-self-trigger` the OPS log lines name the IWR6843 self-trigger,
+  and the idle wait and its 30 s timeout, which said nothing, are debug only.
+  The OPS driver's own copy of that timeout is debug in both modes.
+
+### Fixed
+- **A failed IWR6843 dump left the board frozen, so no later swing fired.**
+  After an `l3dump` that answered 18 bytes nothing released or restarted the
+  board. After every capture, good or failed, the kiosk now reads `stats`
+  and, when the board is not running (or sits latched on a self-trigger),
+  sends `l3release`, else restarts the radar as start-up configured it, and
+  sends the ball detector's `ball cfg` again. It retries until the board
+  runs; edges meanwhile are refused as busy.
+- **IWR6843 board went silent the moment the self-trigger was armed.** With
+  the tee band on (the default since 2026-09-29) every armed frame scored the
+  trigger region and then the whole 53-bin window: at ~73 us a bin
+  (`triggerLog perf`) that is ~5.1 ms of a 3 ms frame, and the detect task
+  outranks the CLI and the trigger notices, so the board answered nothing and
+  fired nothing. The old range gate hid it by firing (falsely) within half a
+  second; with it gone (4959d379) nothing ever fired on the board, which is
+  why the trigger changes made no real-world difference. Bisected on the
+  board: band off it runs 1,550 armed frames; band on it stops within one.
+  - `l3_scan.c`, the scan plan: before impact the club's approach 16 bins
+    short of the band, 10 beyond it for the ball-leave fallback, the trigger
+    region clipped to short of the band, and on idle frames 2 bins of the
+    band's interior for its noise map (27 bins a swing frame, 29 idle); after
+    impact 12 bins following the ball (from just beyond the band until it is
+    tracked) and 4 following the club (16). Each bin is scored once
+  - the band's noise map is fed span by span (`l3_band_noise_update_span`,
+    per-bin history; placement needs 8 updates on every bin it might cover)
+  - the post window's floor is frozen at impact: the fallback's median beyond
+    the band, else the trigger's floor (a 16-bin window's own median is the
+    ball, the club and the ridge: it kept 14/34 launches)
+  - when the detect task is behind (a newer frame already landed) it sheds
+    the ball detector, the map chunk and the pre-impact angle estimate
+    (~1.6 ms each); `stats` reports `shed=`
+  - the replay mirrors the plan and records `scored_bins`; a labelled test
+    holds every armed frame to 29 bins before impact and 16 after
+  Cost on the labelled swings at the kiosk's settings, against the
+  whole-window replay (which the board could never run): 32/34 fire (was 34),
+  one 4 frames late, 25 good launches (was 34), one wrong; consistent impact
+  fits 7 (unchanged). The labelled bars are re-baselined to these numbers.
+  A 16-bin pre-impact scan was measured and rejected (21/34 fire). Worst-case
+  detect stack 2,264 of 3,072 bytes; DATA_RAM free 1,491 bytes (16 KB floor
+  already breached). The residual itself (~73 us a bin) is the next target.
+  Needs a firmware rebuild and reflash.
+- **IWR6843 ball tracker took the club's follow-through as the ball.** A
+  departing ball smears within a frame: after a fire its first points read
+  confidence 0.04-0.17, under the 0.2 the core needs to start a track, so a
+  few frames later the club's follow-through (0.9) was acquired and confirmed
+  (17-22 m/s reported for 42-47 m/s swings, on the four ball-leave rescues and
+  two club-fired swings; two more got no launch). Two changes:
+  - `l3_ball_track_seed`: a ball-leave fire starts the flight from the
+    fallback's own two points (it saw the ball step out at a ball's speed),
+    whichever rule dated impact; the pair still passes the departure checks
+  - the ball tracker's first point needs confidence 0.05 (the club tracker
+    keeps 0.2); the second point's range rate still refuses slow returns
+  Replayed at the kiosk's settings every labelled swing now reports a radial
+  launch speed within 25% of the labelled one (was 28 of 34, 4 wrong, 2
+  none), and with impact placed at launch 34 of 34 (was 33, 1 none). A speed floor was tried first and
+  dropped: good first steps read as low as 16 m/s and the follow-through as
+  high as 34, and it would refuse chips. On 20260824_111428 the 3D speed is
+  still inflated by a three-point angle fit (60 m/s, radial 50 for 47
+  labelled). Needs a firmware rebuild and reflash.
+
+- **IWR6843 self-trigger still missed swings on the kiosk: it now also fires
+  when the club's approach ends near the ball.** The club track's crossing of
+  the ball's range was checked with the manifest's hand-set tee bins (about 5
+  bins short of the ball), but the kiosk aims 2 bins short of the ball, and
+  the hand labels show the club's radar range at launch is 3-12 bins (median
+  7.4) short of the ball's. Replayed at the kiosk's settings it fired within
+  two frames of the labelled launch on 19 of 34 swings, no better than the
+  range gate it replaced (17). The range impact now also fires on the first
+  frame an approaching club track takes no point after one within `endM`
+  (0.40 m) of the ball, dated to that last point: 27 of 34 within two frames,
+  29 from four frames early (the launch still lands in the 16 post frames) to
+  two late. `tests/test_iwr6843_labelled_replay.py` now replays every labelled
+  swing at the kiosk's own settings. `trackCfg impact
+  <horizonS> [endM]`; the `range impact` line gains `cause=` and `armed=`.
+  Needs a firmware rebuild and reflash.
+- **IWR6843 self-trigger recognised no swings: the club track fires it now.**
+  The range gate in `l3_trigger.c` fired from its own short track entering a
+  gate around the tee. It held the tee's standing clutter (hands, body, a mat
+  edge) until the club had passed: replayed at the kiosk's settings (tee bin
+  38, snr 1, 6-bin band) it fired on 10 of the 20 2026-08-24 swings, and its
+  standing/stall limits going from 3/4 to 8/8 frames on 2026-09-30 made it
+  worse. The club track's range-only impact (`l3_impact_update_range`, the
+  club-in line crossing the tee's range within 4 ms) fires on 19 of those 20,
+  18 within three frames of the recorded freeze. It already ran on every
+  frame, recording only; it is now what freezes the capture.
+
+### Removed
+- **The IWR6843 range gate.** Its tracker, state machine, flight recorder and
+  thresholds are gone from `l3_trigger.c`, which keeps the watch region, the
+  noise floor the club targets are extracted against, and the raw-input trace.
+  `triggerCfg` is now `<bin> <snr> <on> [approach past stat]` (the old
+  `<frames>` is read as on/off, so existing arming lines still work; a line
+  with the gate's `minCoh minStep minSpeed minApproach` is refused). Plain
+  `triggerLog` prints the floor and configuration; `triggerLog track` is the
+  place to look after a missed swing. `--iwr6843-self-trigger-frames` and the
+  `--hits` options of `swing_trigger.py`, `watch_trigger.py` and
+  `test_iwr_firmware.py` went with it; those tools now report the club track
+  that fired. Bit 0 (`gate`) of the shot's impact source is reserved so older
+  result packets still decode. Needs a firmware rebuild and reflash.
+- **The IWR6843 geometric impact detector.** It judged the club's fitted 3D
+  line against the ball's position and only fired once armed
+  (`trackCfg impact ... armed 1`), which the kiosk never did; it never fired
+  on the recorded swings. `trackCfg impact` is now `<horizonS>` for the
+  range-only impact (the old five-value line is refused), `triggerLog track`
+  prints only the `range impact` line, and the replay loses
+  `geometry_armed` and `geometric_frame` (the viewer its checkbox, the A/B
+  compare its row). The `geometry` source bit and the `geometric_impact`
+  quality bit stay reserved for older result packets.
+- **The host ball-leave detector** (`BallLeaveDetector` and its replay in
+  `self_trigger.py`). It replayed a firmware trigger that no longer exists and
+  only fed the dump viewer's "host trigger" panel, which is gone with it
+  (`py_level` and `py_hits` options too). `self_trigger.py` keeps the shared
+  self-trigger defaults and the empty-lane floor sample the monitor arms with.
+  The old C leave-detector harness, `tests/test_iwr6843_trigger_firmware.py`,
+  had skipped every case since `l3_trigger.c` replaced it; its two
+  `l3_dump.c` checks moved to `test_iwr6843_firmware_sparse.py`.
+
+### Changed
+- **IWR6843 tee and net distances are measured from the enclosure front; the
+  software adds the array depth.** `--iwr6843-net-m` is measured from the front
+  too (the ball-track clamp at the net is 0.25 m short of it, in `net` flight).
+  `--iwr6843-tee-m` is now the tape reading from the front of
+  the enclosure to the centre of the ball (not the golfer's feet). The antenna
+  array sits 0.30 m behind the front (`ARRAY_DEPTH_M`, `iwr6843/calibration.py`)
+  and that is added internally wherever the distance becomes a range or a bin:
+  the calibration (shot geometry, club gate), the monitor (capture windows,
+  trigger) and the dump viewer. Before, the tape reading was used as if it were
+  from the antenna and put the tee about 6.4 bins short of the ball: on the
+  2026-08-24 session `--iwr6843-tee-m` was 1.524 m and the ball rested at bins
+  39-41 (1.83-1.92 m). The session log's `tee_slant_range_m` and `net_range_m` keep
+  the tape readings (a new `array_depth_m` records the depth), so logs from before this
+  change mean the same thing and the viewer converts them the same way.
+- **IWR6843 self-trigger bin follows the tee again: two bins short of the ball.**
+  `--iwr6843-self-trigger-bin` defaults to the bin of the tee (the tape reading
+  plus the array depth) minus 2, not a fixed 42. Bin 42
+  had replaced a tee-derived default that landed 6 bins short for want of the
+  array depth. On 38 labelled swings the range gate fired on 37 of 38 at a
+  tee 1.88 m from the array and 29 of 38 at 42, and the ball search, which only
+  accepts a return within its origin gate of where it is armed, tracked 470 of
+  552 labelled ball points 2 bins short of the ball and lost the ball from 4-5
+  bins short.
+- **IWR6843 defaults: trigger bin 42, trigger and ball snr 1, tee band 6.**
+  `--iwr6843-self-trigger-bin` defaulted to 42 (1.97 m, superseded above) and is checked against the cfg's first capture window;
+  `--iwr6843-self-trigger-snr` defaults to 1 (was 6);
+  `--iwr6843-tee-band-bins` defaults to 6 (was off) and the firmware's own
+  default band is 6; the firmware ball tracker's snr defaults to 1 (was 3).
+  The dump viewer starts from the same values (served from `/api/defaults`).
+  Replays of recorded captures (`firmware_replay`, `evaluate_iwr_tracking`)
+  keep the settings the recordings were made with: trigger snr 6, ball snr 3,
+  no band, the tee bin from the slant range. Rebuild and flash the firmware.
+- **IWR6843 onboard ball angles.** The firmware picks the TDM branch for
+  ball angles with the ball track's fitted range rate (the lag-1 phase
+  stays the loop rotor), and fits launch angles only from ball points at
+  least 0.6 m past the ball (`lateRangeM`); the launch speed keeps the early
+  points. The late fit is not reliable: on most recordings the residual
+  check rejects it, but on some it passes with angles that disagree with
+  LCMF-v1 (recording 20260916_190937: onboard HLA +22 to +24 deg against
+  -0.9 deg from the early fit). The Pi therefore never uses onboard launch
+  angles, with or without `--iwr6843-onboard-metrics`; the host's LCMF-v1
+  is the only launch-angle source.
+- **The Pi sends the board its calibration.** At every start the monitor
+  sends `trackCfg cal` (tilt, range bias, horizontal phase reference) and
+  `trackCfg elem` (8 element phases and gains) from the same calibration
+  file the host uses, identity included so a restart clears stale values.
+  A calibrated board now shifts its onboard geometry: club positions, club
+  path and attack include the tilt, and the range bias is applied. Replays
+  (`firmware_replay`, `evaluate_iwr_tracking`) default to identity, as older
+  recordings were made, so a replay of a new capture differs from what the
+  board reported unless the session's recorded `board_calibration` is
+  applied. The inclinometer's live tilt is not sent to the board. The
+  azimuth phase offset is sent as 0. Firmware without these commands logs a
+  warning, and its onboard angles (launch, club path, attack) are not used
+  that session. Update the Pi and the firmware together; rebuild
+  `l3_dump.bin` before flashing.
+
+### Fixed
+- **IWR6843 self-trigger stuck on a return standing near the tee.** The
+  trigger kept tracking whatever it saw first, so a static ridge or a hand at
+  the tee held it while the club approached, and the gate never fired (or
+  fired late). A track that has not approached at `minStepBins` per step
+  for `L3_TRIG_STALL_FRAMES` (4) sightings now gives way to the strongest
+  return short of it. Recording 20260927 now takes the club at frame 5 and its
+  impact fit is consistent.
+- **Dump viewer "post = freeze frame" on captures without a retention
+  report** uses the frame where the capture plan switches windows.
+
+### Added
+- **IWR6843 track labels.** The dump viewer gains an annotate mode: click the
+  ball or club onto the range-time map, seed from the firmware's points, mark
+  the object reviewed and save `<dump>.l3dump.labels.json` (tied to the dump
+  by SHA-256). Labelled dumps are replayed by a new test that scores the
+  firmware's tracks against the labels and fails below the committed
+  `label_baseline.json` (`fit_constants.py --update-baseline` accepts a
+  deliberate change). `ReplayConfig.overrides` lets a replay change firmware
+  config constants, and `scripts/analysis/fit_constants.py` sweeps the
+  runtime constants in `iwr6843/tunables.py` against the labels and prints a
+  report without editing anything.
+- **`ball_slower_than_club` quality bit (4096).** The firmware flags a ball
+  whose launch speed is under the club's approach range rate; the Pi then
+  treats the onboard ball speed and launch angles as implausible (the club's
+  measurements stay trusted) and the shot is never `valid`. On the 51
+  ball-visible captures it flags 14 of 32 wrong ball tracks and none of the
+  18 good ones.
+- **Separate ball-tracker snr.** `--iwr6843-ball-snr` / `trackCfg ballSnr
+  <snr>` set the firmware ball tracker's threshold apart from the trigger's;
+  the viewer has a "ball snr" box.
+- **IWR6843 impact from the tracks either side of the tee band.** The
+  firmware fits the club approaching, the club carrying on and the ball
+  leaving as straight lines in range and fuses where they cross the ball
+  (`l3_impact_fit.c`, `l3_band.c`). A verdict other than `none` replaces the
+  shot's impact time with the refined one on the board and in the replay. A
+  range-only impact prediction (impact source `range`) fires from the club's
+  approach alone. `--iwr6843-tee-band-bins` (experimental, off by default)
+  sets the band the trackers ignore via `trackCfg impactFit <bins>`; the Pi
+  sends it at every start, 0 included. ±6 bins failed acceptance on the
+  recorded sessions.
+- **Result packet version 2 (164 bytes)** carries the impact fit. The Pi
+  still reads version 1; older Pi code refuses version 2, so update the Pi
+  before flashing the new firmware.
+- **`impact_uncertain` quality bit** on the onboard result when the impact
+  fit's tracks disagree (verdict `inconsistent`).
+- **Spin probe A/B and the IQ16 roadmap status.** `scripts/analysis/spin_probe.py
+  --iq8` runs the micro-Doppler probe on the firmware-exact IQ8 of the same
+  capture and prints the frame-by-frame spread, off-bulk and spectrum
+  correlation differences. The firmware guide gains a phase-by-phase status
+  table and the rig protocols (compact formats on hardware, HWA rounding,
+  angles, shots, cadence, HWA/DSP, spin and face) the remaining phases wait on.
+- **OPS-versus-IWR validation and confidence calibration.** Every shot with an
+  onboard result logs an `iwr_ops_comparison` entry (OPS and IWR speeds side by
+  side, never averaged); `scripts/analysis/ops_validation.py` and
+  `scripts/analysis/reference_validation.py` give bias, MAE, RMSE and P95 over
+  sessions and labelled datasets (with the thin cells of the club x speed x
+  shape matrix named), and `openflight.iwr6843.confidence_calibration` turns
+  confidence-versus-error pairs into per-band bounds and rejection thresholds.
+  The host packet reports a per-domain confidence.
+- **Angle confidence, readable calibration and angular validation tooling.**
+  Angle estimates carry a 0..1 confidence from the beam's sharpness and the
+  azimuth coherence; `triggerLog cal` prints the calibration in force and the
+  host parses the ball detector's measured direction. A static reflector
+  protocol (`scripts/hardware-test/iwr6843_angle_static.py`) and a moving
+  reflector replay (`scripts/analysis/iwr6843_angle_moving.py`, with an IQ16
+  versus IQ8 comparison) produce per-position bias, spread, repeatability and
+  error against speed through `openflight.iwr6843.angle_validation`.
+- **Exact IQ16 observation statistics and a log-parabolic sub-bin range.**
+  `firmware/iwr6843/l3_iq16_stats.c` accumulates the residual energy, per-loop
+  power and lag-1 autocorrelation in integers with one float conversion at the
+  end, and targets read their sub-bin range from the log parabola through the
+  peak and its neighbours (`trackCfg subbin`). The estimator's bias on the
+  unwindowed range lobe is measured and pinned.
+- **Compact IQ16 capture formats in the firmware.** `captureFormat compact16`
+  and `adaptive16` process every frame at full IQ16 precision from the
+  accelerator's scratch and store only the retained window in L3 (16/24/16
+  bins by default, `captureCfg retain`), placed per frame by the retention
+  policy in adaptive16. A stale-scratch guard drops a frame the HWA reused
+  before the detect task finished, `stats` and `triggerLog frames` report the
+  compaction and the stored frames, and
+  `config/iwr6843_l3dump_adaptive_47f3ms_53bin_a16.cfg` fits a 141 ms movie
+  into the memory that held 72 ms of wide IQ16. Firmware built and flashed
+  from this source is needed; nothing here has run on a board yet.
+- **Retention policy for adaptive IQ16 capture.** `firmware/iwr6843/l3_retain.c`
+  separates the processing region (what the detect task reads) from the
+  retention region (what L3 stores) and chooses each frame's stored window
+  from the shot state, the predicted club and the predicted ball, with a
+  priority and reason per frame, a priority-ordered L3 budget and a stored
+  frame descriptor. The replay harness mirrors it (`--retain`) and on the
+  recorded swings keeps every tracked point in about 40% of the bins.
+- **Exact IQ8 emulation and an IQ16-vs-IQ8 A/B tool.** The firmware's three
+  IQ8 quantisers now live in `firmware/iwr6843/l3_iq8.c`, compiled into the
+  board and the host library, so `scripts/analysis/ab_iq16_iq8.py` can turn
+  an IQ16 recording into the exact IQ8 the board would store and replay both
+  through the onboard pipeline with a measurement-by-measurement delta table
+  and a corpus summary. `scripts/analysis/baseline_dataset.py` freezes the
+  current per-shot numbers from session logs as the reference dataset, and
+  `scripts/hardware-test/iwr6843_iq8_hwa_probe.py` settles the HWA's shift
+  rounding on a board.
+- **The IWR6843 firmware's shot result reaches the shot and the kiosk.** After
+  a self-triggered capture the server reads `triggerLog result`, keeps the
+  100-byte packet on the shot as `iwr6843_onboard`, logs it beside the OPS and
+  host numbers, and the Live view shows a "TI onboard" strip with MEASURED /
+  ESTIMATED and confidence on each metric. `--iwr6843-onboard-metrics` lets
+  the firmware's usable launch angles, club path and attack angle replace the
+  host pipeline's; ball speed stays the OPS measurement.
+- **Setup banner from the ball-placement detector.** `--iwr6843-ball-detector`
+  (default `on`) turns the firmware detector on at startup and the server
+  polls `ball status` every `--iwr6843-setup-poll-s` seconds, emitting
+  `iwr_setup`. The kiosk shows the ball range and how far to move OpenFlight
+  (`too-close` to `too-far`), or asks for a ball on the tee.
+- **IQ8 profiles get the onboard detect path.** The trigger, club track and
+  ball track read int8 rings with the frame scale, so the dense IQ8 profiles
+  can self-trigger; the monitor no longer refuses them.
+- **The IWR6843 can pick its own track cells (`l3track`).** The firmware now
+  runs the ball tracker and cell selection the Pi ran for `l3sparse`
+  (`firmware/iwr6843/track_select.c`). It streams only the chosen cells, so
+  the ~61 KB residual-power map and the host round trip are gone. At startup
+  the server sends the rig limits with `trackCfg`. Older firmware answers
+  "not recognized", and the Pi keeps planning cells as before.
+  `--no-iwr6843-onboard-track` forces host planning. Launch-angle maths still
+  runs on the Pi. `tests/test_iwr6843_track_select.py` builds the C file with
+  the host compiler and checks it names the same cells as the Python planner.
+  The prebuilt image in `firmware/releases/` has not been rebuilt yet.
+
+### Changed
+- **IWR6843 tee band: the value is now a width and the band is placed
+  automatically.** `--iwr6843-tee-band-bins N` (and `trackCfg impactFit N`)
+  is the band's total width in bins, no longer a half width, so an old `6`
+  (13 bins) is now roughly `13`. The firmware keeps a noise map of the MTI
+  residual over idle pre-impact frames and places the band on the noisiest
+  contiguous run within 10 bins of the ball (centred until 8 idle frames are
+  seen); it freezes while a club track is active and is released at the
+  rearm. The replay (`firmware_replay`) does the same and reports the map.
+- **IWR6843 club after impact.** After impact the ball tracker runs first
+  and the club follows the scene it leaves: it coasts across the band,
+  slower than the ball, and is re-acquired beyond it when lost.
+- **Dump viewer ball colour.** The ball track, ball points and the fitted
+  `ball_out` line are blue; the host approach-peak markers are grey, so blue
+  only means the ball.
+- **IWR6843 club path and attack need three angled points.** A delivery with
+  fewer than three angled points used to mix boresight and angled positions
+  and skip the residual guard; it now falls back to the radial-only delivery,
+  so path and attack are reported invalid rather than wrong.
 - **`scripts/setup/setup.sh` offers the low-battery shutdown.** Answering yes
   to the Geekworm X1202/X1206 question now also asks whether to install
   `openflight-battery-guard.service` (default yes). A failed Geekworm step,
@@ -146,6 +1037,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [Electron Kiosk Shell](electron-kiosk-shell.md#browser-local-state-breaking-on-first-electron-launch).
 
 ### Fixed
+- **Self-trigger fired on a hand placing the ball.** The impact gate judged
+  the approach rate from the track's nearest point to the radar, and a return
+  standing in the gate moved that point to the current frame every frame, so
+  zero elapsed frames skipped the rate test and it fired (`triggerLog` on the
+  rig: bin 40 twice, then `fired`). Zero elapsed now reads as no approach
+  (`slow`), and a new `minApproach` (`triggerCfg`'s tenth optional value,
+  default 3 bins) requires a gate's width of approach before firing, which
+  catches an arm whose strongest scatterer wanders two bins in two frames
+  (`short`). The counters, `triggerLog` summary and diagnosis name the new
+  reason.
+- **Ball detector stayed `waiting` with a ball on the tee.** The hand placing
+  it was a wide rise, and while that was rejected the background learned the
+  ball underneath at the quiet-lane rate, leaving nothing to lock on. Bins
+  that have clearly risen now learn at a rate of minutes, and a rise too wide
+  to be a ball is set aside so the compact rise beside it (the ball next to a
+  standing player) is still found.
+- **`host replay agrees` disagreed with every real swing.** The hardware suite
+  replayed an older host detector on the computed tee bin while the board ran
+  the firmware detector on the bin ball-detect observed. It now runs the same
+  C detector, armed as the board was, over the frozen ring.
 - **Camera analysis handles flickering lights.** Club analysis removes frame-to-frame
   lighting flicker first, by frame or by row, and the startup lighting check uses
   the brightest phase across several frames instead of one random frame.
@@ -519,7 +1430,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Known Limitations
 
 Deferred pending a session paired with a reference instrument. See
-[the IWR6843 operator guide](iwr6843/calibration.md#launch-angle-estimator-limitations).
+[the IWR6843 operator guide](iwr6843/test-sessions.md#launch-angle-estimator-limitations).
 
 - **The calibration tilt sweep cannot recommend a tilt.** It minimises
   `component_std_deg`, which is monotonic in tilt across the swept window, so

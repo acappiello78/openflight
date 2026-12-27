@@ -60,12 +60,12 @@ def test_registering_capture_does_not_build_video(tmp_path):
     assert replay["trigger_frame"] == 3
     assert replay["playback_fps"] == 60
     assert replay["duration_seconds"] == pytest.approx(0.1)
-    assert replay["display_mirror_horizontal"] is True
+    assert replay["display_mirror_horizontal"] is False
 
 
 @pytest.mark.parametrize(
     ("saved_mirror_horizontal", "display_mirror_horizontal"),
-    [(False, True), (True, False)],
+    [(False, False), (True, True)],
 )
 def test_register_accounts_for_saved_frame_orientation(
     tmp_path,

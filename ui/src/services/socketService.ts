@@ -15,12 +15,14 @@ import {
   type TriggerDiagnostic,
   type TriggerDiagnosticUpdate,
   type TriggerStatus,
+  type IWRSetupStatus,
 } from '../types/shot';
 import type { DebugReading, RadarConfig, DebugShotLog, SimShotInfo, SimStatus } from '../types/socket';
 import type { PowerStatus } from '../types/power';
 import { getServerOrigin } from '../utils/serverOrigin';
+import { playReadyCue } from '../utils/audioCue';
 import { handleShotMessage, handleShotUpdate, type ShotMessage, type ShotUpdateMessage } from './handleShotMessage';
-import { ingestSessionClub } from './sessionClubSync';
+import { ingestClubChange, ingestSessionClub, type ClubChangedMessage } from './sessionClubSync';
 import { remainingShotsAfterClear } from './sessionClear';
 import { useProfileStore } from '../stores/useProfileStore';
 import type { ProfilesSnapshot } from '../types/profile';
@@ -56,6 +58,7 @@ class SocketService {
       useSystemStore.getState().setConnected(true);
       this.socket?.emit('get_session');
       this.socket?.emit('get_trigger_status');
+      this.socket?.emit('get_iwr_setup');
       this.socket?.emit('get_radar_config');
       this.socket?.emit('get_camera_capture_settings');
       // A restarted server counts revisions from 0 again.
@@ -81,6 +84,12 @@ class SocketService {
 
     this.socket.on('shot', (data: ShotMessage) => {
       handleShotMessage(data);
+    });
+
+    // The TI radar is armed again after reading a capture back (a `--debug`
+    // dump takes 7-9 s), for a rejected trigger as much as for a shot (#474).
+    this.socket.on('radar_ready', () => {
+      playReadyCue();
     });
 
     this.socket.on('shot_update', (data: ShotUpdateMessage) => {
@@ -113,8 +122,8 @@ class SocketService {
       console.warn(`Sim shot dropped: ${data.reason}`);
     });
 
-    this.socket.on('club_changed', (data: { club: string }) => {
-      ingestSessionClub(data.club);
+    this.socket.on('club_changed', (data: ClubChangedMessage) => {
+      ingestClubChange(data);
     });
 
     this.socket.on('profiles', (data: ProfilesSnapshot) => {
@@ -189,6 +198,10 @@ class SocketService {
 
     this.socket.on('trigger_status', (data: TriggerStatus) => {
       useDebugStore.getState().setTriggerStatus(data);
+    });
+
+    this.socket.on('iwr_setup', (data: IWRSetupStatus) => {
+      useSystemStore.getState().setIwrSetup(data);
     });
 
     this.socket.on(
@@ -287,7 +300,7 @@ class SocketService {
    * answer to this request alone, or a failure when there is no connection
    * or no answer in time, so the caller never waits forever.
    */
-  setIwr6843Geometry(geometry: Iwr6843GeometryRequest, timeoutMs = 5000): Promise<Iwr6843GeometryResult> {
+  setIwr6843Geometry(geometry: Iwr6843GeometryRequest, timeoutMs = 30000): Promise<Iwr6843GeometryResult> {
     const socket = this.socket;
     if (!socket?.connected) {
       return Promise.resolve({ ok: false, error: 'notConnected' });

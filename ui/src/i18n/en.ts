@@ -19,6 +19,7 @@ export const en = {
 
   'live.ready': 'Ready',
   'live.readyDetail': 'Start a shot or swing speed session',
+  'live.practiceSwing': 'Practice swing',
   'live.tiRadarFailed': 'TI radar capture failed',
   'live.tiRadarDetail': 'This shot used an estimated launch angle. {reason}',
   'live.dismiss': 'Dismiss',
@@ -132,6 +133,10 @@ export const en = {
   'menu.theme': 'Theme',
   'menu.themeDark': 'Dark',
   'menu.themeLight': 'Light',
+  'menu.sounds': 'Sounds',
+  'menu.soundsLabel': 'Shot and ready sounds',
+  'menu.soundsOn': 'On',
+  'menu.soundsOff': 'Off',
   'menu.language': 'Language',
   'menu.system': 'System',
   'menu.battery': 'Battery',
@@ -176,6 +181,7 @@ export const en = {
   'geometry.diagramNet': 'Net',
   'geometry.diagramAlt':
     'Side view: the unit stands on the left, the ball sits on the mat and the net is on the right. Numbers 1 to 4 mark where each measure is taped.',
+  'sound.locked': 'Tap or click anywhere to turn on sound',
 
   'app.changeImplement': 'Change implement',
   'app.changeClub': 'Change club',
@@ -242,6 +248,34 @@ export const en = {
   'display.clubPath': 'Club Path',
 
   'sim.connectors': 'Simulator connectors',
+
+  'setup.title': 'Setup',
+  'setup.ballAt': 'Ball at {range} m',
+  'setup.ready': 'Ready',
+  'setup.aimMismatch': 'Ball {bins} bins off the tee tape: check the tape and range correction',
+  'setup.usableMove': 'Usable. Move OpenFlight about {cm} cm {direction} for best results',
+  'setup.move': 'Move OpenFlight about {cm} cm {direction}',
+  'setup.closer': 'closer to the ball',
+  'setup.back': 'back from the ball',
+  'setup.building': 'TI radar is learning the background',
+  'setup.waiting': 'Place a ball on the tee',
+  'setup.candidate': 'Ball seen, confirming',
+  'setup.error': 'TI radar setup status unavailable',
+  'onboard.title': 'TI onboard',
+  'onboard.shot': 'Shot {n}',
+  'onboard.verdictValid': 'Valid',
+  'onboard.verdictPartial': 'Partial',
+  'onboard.verdictInvalid': 'Invalid',
+  'onboard.measured': 'Measured',
+  'onboard.estimated': 'Estimated',
+  'onboard.ball': 'Ball',
+  'onboard.vla': 'VLA',
+  'onboard.hla': 'HLA',
+  'onboard.club': 'Club',
+  'onboard.path': 'Path',
+  'onboard.attack': 'AoA',
+  'onboard.smash': 'Smash',
+  'onboard.points': '{club} club / {ball} ball points',
 } as const;
 
 export type MessageKey = keyof typeof en;

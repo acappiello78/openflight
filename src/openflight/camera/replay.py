@@ -106,9 +106,9 @@ class CameraReplayManager:
                 "trigger_frame": trigger_frame,
                 "playback_fps": PLAYBACK_FPS,
                 "duration_seconds": frame_count / PLAYBACK_FPS,
-                # The operator-facing replay is mirrored by default. Captures
-                # already mirrored during persistence must not be flipped twice.
-                "display_mirror_horizontal": not saved_mirror_horizontal,
+                # Show the scene as seen from behind the ball: only captures
+                # mirrored during persistence need flipping back.
+                "display_mirror_horizontal": saved_mirror_horizontal,
             }
             self._entries[replay_id] = _ReplayEntry(
                 replay_id=replay_id,

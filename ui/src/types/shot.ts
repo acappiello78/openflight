@@ -15,6 +15,9 @@ export interface Shot {
   ball_speed_mph: number;
   club_speed_mph: number | null;
   smash_factor: number | null;
+  /** The board saw no ball leave the tee and the OPS ball did not fit its club
+   * (--iwr6843-no-ball-practice, #425). Not sent to simulators. */
+  practice_swing?: boolean;
   estimated_carry_yards: number;
   carry_range: [number, number];
   club: string;
@@ -66,6 +69,78 @@ export interface Shot {
   training_implement?: string;
   training_implement_label?: string;
   camera_replay?: CameraReplay | null;
+  // The IWR6843 firmware's own result packet for this shot, when the
+  // self-trigger fired and the onboard shot machine reached RESULT.
+  iwr6843_onboard?: IWROnboardResult | null;
+}
+
+export type IWROnboardVerdict = 'invalid' | 'partial' | 'valid';
+export type IWROnboardLabel = 'MEASURED' | 'ESTIMATED' | '-';
+
+export interface IWROnboardMetric {
+  value: number | null; // m/s for speeds, degrees for angles, m for range, rpm for spin
+  confidence: number;
+  label: IWROnboardLabel;
+  measured: boolean;
+  radial_only: boolean;
+  implausible: boolean;
+  fallback: boolean;
+  usable: boolean;
+}
+
+export type IWROnboardMetricName =
+  | 'ball_speed'
+  | 'vertical_launch'
+  | 'horizontal_launch'
+  | 'club_speed'
+  | 'club_path'
+  | 'angle_of_attack'
+  | 'spin_rate'
+  | 'spin_axis'
+  | 'impact_range';
+
+export interface IWROnboardResult {
+  version: number;
+  shot_id: number;
+  verdict: IWROnboardVerdict;
+  impact_source: string;
+  impact_timestamp_us: number;
+  club_points: number;
+  ball_points: number;
+  smash: number | null;
+  quality: string[];
+  metrics: Partial<Record<IWROnboardMetricName, IWROnboardMetric>>;
+}
+
+/** The firmware ball-placement detector, polled by the server (`iwr_setup`). */
+export type IWRSetupState = 'off' | 'building' | 'waiting' | 'candidate' | 'locked' | 'error';
+export type IWRSetupLabel = 'too-close' | 'close' | 'ideal' | 'far' | 'too-far';
+
+export interface IWRSetupStatus {
+  enabled: boolean;
+  state: IWRSetupState;
+  follow: boolean;
+  bin: number | null;
+  /** The radar's range to the ball. */
+  range_m: number | null;
+  /** The same ball as a tape from the enclosure front, what the placement
+   * bands are in; absent from older servers. */
+  tape_m?: number | null;
+  confidence: number;
+  ratio: number;
+  reason: string | null;
+  label: IWRSetupLabel | null;
+  ok: boolean | null;
+  move_cm: number | null;
+  message: string | null;
+  error: string | null;
+  timestamp: number;
+  /** Where the self-trigger expects the ball (#386); null without the self-trigger. */
+  tape_bin?: number | null;
+  /** Locked ball minus tape bin; null without a lock. */
+  aim_offset_bins?: number | null;
+  /** Set when the locked ball is more than a bin off the tape bin. */
+  aim_warning?: string | null;
 }
 
 export interface SessionStats {
@@ -113,7 +188,9 @@ export interface TriggerDiagnostic {
   iwr6843?: IWR6843Diagnostic;
 }
 
-export type IWR6843DiagnosticState = 'accepted' | 'rejected' | 'error';
+// no_onboard: the capture arrived (and, with --debug, its readback is saved) but the
+// firmware had no onboard result for this shot. Not an error, so no alert.
+export type IWR6843DiagnosticState = 'accepted' | 'rejected' | 'no_onboard' | 'error';
 
 export interface IWR6843Diagnostic {
   state: IWR6843DiagnosticState;

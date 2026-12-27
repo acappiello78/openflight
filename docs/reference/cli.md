@@ -31,7 +31,7 @@ Binding, ports, and debug output.
 | `--host` | default `0.0.0.0` | Host to bind to (default: 0.0.0.0) |
 | `--web-port` | int; default `8080` | Web server port (default: 8080) |
 | `--startup-status-file` | path | Write structured initialization progress for the optional kiosk splash |
-| `--debug`, `-d` | flag | Enable verbose FFT/CFAR debug output |
+| `--debug`, `-d` | flag | Enable verbose FFT/CFAR debug output. With `--iwr6843`, also read the TI ring back after every shot, save it, and log the host LCMF-v1 numbers beside the firmware's. The shot always carries the firmware's numbers. |
 | `--radar-log` | flag | Log raw radar data to console (Python logging) |
 | `--show-raw` | flag | Show raw radar readings in console (signed values) |
 
@@ -55,7 +55,7 @@ How a capture is initiated and framed.
 | `--trigger-threshold`, `--speed-trigger-threshold`, `--trigger-speed` | float | Internal or host speed-trigger threshold in mph; hardware default `25` |
 | `--trigger-magnitude` | int; default `25` | OPS243 internal trigger magnitude (`SMn`) |
 | `--pre-trigger-segments` | int; default `6` | Hardware-trigger pre-trigger segments (`S#n`) |
-| `--sound-pre-trigger` | int; default `16` | Pre-trigger segments S#n, 0-32 (default: 16 = 50/50 split, each segment ~4.27ms at 30ksps) |
+| `--sound-pre-trigger` | int | Pre-trigger segments S#n, 0-32 (default: 16 = 50/50 split, also with --iwr6843-self-trigger; each segment ~4.27ms at 30ksps) |
 
 ## IWR6843 angle radar
 
@@ -65,19 +65,85 @@ The supported angle radar.
 | --- | --- | --- |
 | `--iwr6843` | flag | Enable TI IWR6843 L3 capture and LCMF-v1 vertical launch angle |
 | `--iwr6843-port` | — | TI serial port (auto-detect by default) |
-| `--iwr6843-config` | default `config/iwr6843_l3dump_wide_24f3ms_53bin_iq16.cfg` | TI RF config matching the flashed L3 firmware |
+| `--iwr6843-config` | default `config/iwr6843_l3dump_wide_24f2ms_53bin_iq16_window_hann.cfg` | TI RF config matching the flashed L3 firmware |
 | `--iwr6843-cal` | default `config/iwr6843_calibration_reference.json` | TI complex array/range calibration JSON |
 | `--iwr6843-trigger-pin` | int; default `17` | BCM GPIO receiving the shared sound-trigger edge (default: 17) |
-| `--iwr6843-tee-m` | float; default `1.575` | Antenna-center to tee slant range in metres (default: 1.575) |
-| `--iwr6843-net-m` | float; default `4.6` | Antenna-center to net range in metres (default: 4.6) |
-| `--iwr6843-tilt-deg` | float | Override mount tilt from the TI calibration JSON |
-| `--iwr6843-radar-height-m` | float | Override antenna-center height from the TI calibration JSON |
-| `--iwr6843-ball-height-m` | float; default `0.04` | Ball-center height above the floor/mat (default: 0.040) |
+| `--iwr6843-tee-m` | float; default `1.575` | Distance in metres from the enclosure front to the centre of the ball, not the golfer's feet (horizontal is fine: the ball's height barely changes it). The array's depth behind the front (`--iwr6843-array-depth-m`) is added internally (default: 1.575, minimum: 1.4) |
+| `--iwr6843-net-m` | float; default `4.6` | Distance in metres from the enclosure front to the net or screen; the array's depth (`--iwr6843-array-depth-m`) is added internally. Only used with `--iwr6843-flight net`: ball tracks are kept 0.25 m short of it (default: 4.6) |
+| `--iwr6843-array-depth-m` | float | Depth in metres of the IWR6843 antenna array behind the enclosure front, added to `--iwr6843-tee-m` and `--iwr6843-net-m` (default: this board's calibration `array_depth_m`, else 0.027, the openflight-enclosure#12 radar front's CAD; about 0.016 on the enclosure repo's v1 front). Requires --iwr6843 |
+| `--iwr6843-tee-band-bins` | float; default `6` (`0` = off) | **Experimental.** Width, in range bins, of the tee band the IWR6843 club and ball trackers ignore; the firmware places it on the noisiest bins within 10 bins of the tee (learned from idle frames, frozen while the club swings) and impact is then fitted from the tracks either side (`trackCfg impactFit`). Before 2026-09-29 the value was a half width. 0 turns it off. The value is sent at every start, 0 included, so a restart clears a band a previous run set. A 13-bin band (the old ±6 half width) failed acceptance on the recorded sessions (club tracking collapsed) |
+| `--iwr6843-flight` | choices: `net`, `range`, `course`; default `net` | net clamps tracks at the net. range or course keeps returns past it and measures the late-window descent after the shot is published |
+| `--iwr6843-self-trigger` | flag | Freeze the IWR ring when the firmware club track is predicted to cross the tee's range and send S! to the OPS, instead of the sound-gate edge. Disconnect the SEN-14262 GATE from HOST_INT. Requires --iwr6843 and --trigger sound |
+| `--iwr6843-full-capture` | flag | Transfer all samples and TX channels instead of selected cells; about 7 seconds for the default profile. Requires `--debug`, which turns it on by itself. The firmware tracker stays configured, so the onboard result is unchanged. |
+| `--no-iwr6843-onboard-track` | flag | Select cells on the Pi instead of onboard; still transfers selected samples unless `--iwr6843-full-capture` is set. |
+| `--iwr6843-ball-detector` | choices: `off`, `on`, `follow`; default `off` | Firmware ball-placement detector: `on` locks the ball for the onboard shot machine and drives the kiosk setup banner; `follow` also aims the self-trigger at the locked ball; `off` keeps the configured tee bin |
+| `--iwr6843-setup-poll-s` | float; default `1.0` | Seconds between `ball status` polls for the setup banner |
+| `--iwr6843-follow-lead-bins` | int 0-8; default `0` | With `--iwr6843-ball-detector follow`: aim the self-trigger this many range bins (4.7 cm each) short of the locked ball. Needs firmware 1.0.6; 0 sends the same `ball cfg` as older firmware takes |
+| `--iwr6843-range-correction-m` | float | This rig's range correction, measured with `scripts/analysis/tee_range_offset.py` (see [Check the tape against the radar](../iwr6843/verify.md#check-the-tape-against-the-radar)). Set, the trigger aims at tape + array depth + the board's range bias + this, with no lead or offset. Default: the calibration's `range_correction_m`, else unmeasured (the typical 0.03 m). Limit ±0.3 m. Requires --iwr6843-self-trigger |
+| `--iwr6843-self-trigger-bin` | int | Global range-FFT bin the trigger watches, inside the cfg's first capture window (default: the tape bin, `--iwr6843-tee-m` + the array depth + the board's range bias + the range correction, moved by `--iwr6843-self-trigger-offset-m`: bin 36 for the default 1.575 m on the reference calibration). Requires --iwr6843-self-trigger |
+| `--iwr6843-self-trigger-offset-m` | float; default `0` | Move the default trigger bin (the tape bin) this far downrange, in whole bins (0.2 m = 4 bins); negative moves it toward the radar. The board's tee band, ball search and retained cells move with it. Not with `--iwr6843-self-trigger-bin`. Requires --iwr6843-self-trigger |
+| `--iwr6843-self-trigger-snr` | float | Club target threshold as a multiple of the firmware's running noise floor, at least 1 (default: 1). Requires --iwr6843-self-trigger |
+| `--iwr6843-veto-no-ball` | flag | Skip the IWR readback when the firmware's shot result shows no ball flight (raking a ball over, a waggle), and rearm at once. Off by default: the firmware's ball tracker still misses real balls. Requires --iwr6843-self-trigger |
+| `--iwr6843-no-ball-practice` | flag | Show a swing as a practice swing, and send it to no simulator, when the board saw no ball leave the tee (`triggerLog outward`) and the OPS ball speed does not fit its club (#425). Off by default: the verdict and the decision are logged either way (`iwr6843_capture.no_ball`). Requires --iwr6843-self-trigger |
+| `--iwr6843-ball-snr` | float | The firmware ball tracker's target threshold as a multiple of its noise floor, 1..1e6, set apart from the trigger's (`trackCfg ballSnr`; default: the firmware's, 2.5 since #441, 1 before). The Pi sends it at every start (0 on the wire restores the firmware default) |
+| `--iwr6843-tilt-deg` | float | Mount tilt in degrees. Overrides the saved phone calibration, which overrides the calibration JSON's `tilt_deg` |
+| `--iwr6843-radar-height-m` | float | Override antenna-center height from the TI calibration JSON. Firmware 1.0.5+ also gets it for the board's ball fit (`trackCfg fitGeom`, 0.02-0.6 m) |
+| `--iwr6843-ball-height-m` | float; default `0.04` | Ball-center height above the floor/mat (default: 0.040). Firmware 1.0.5+ also gets it for the board's ball fit (`trackCfg fitGeom`, 0.02-0.6 m) |
 | `--iwr6843-tx-order` | choices: `auto`, `normal`, `reversed`; default `auto` | TI TDM chirp order; auto reads the chirp masks from the cfg |
 | `--iwr6843-capture-timeout` | float; default `16.0` | Maximum seconds an OPS shot waits for its TI UART dump |
 | `--iwr6843-output-dir` | — | Raw TI dump directory when --debug is enabled (default: <session-log-dir>/iwr6843) |
 | `--iwr6843-azimuth-offset-deg` | float | Azimuth of the radar boresight relative to the target line, in degrees. Positive means boresight points right of the target line. Added to the measured club path; 0 reports club path relative to boresight. |
 | `--iwr6843-horizontal-phase-reference-rad` | float | Static target-line phase measured by horizontal aim calibration. Subtracted from the TX2 horizontal proxy before angle conversion. |
+
+Self-trigger mode uses serial messages; no microphone or trigger GPIO is required,
+and the trigger pin is left unallocated. The firmware extracts club targets of
+at least the configured SNR times its running noise floor from the bins short
+of the tee, the club track follows the club through them, and the capture
+freezes when the line fitted to the club's approach is predicted to cross the
+tee's range within 4 ms. It does not wait for the club to leave again. (The
+range gate that fired from its own short track, and `--iwr6843-self-trigger-frames`
+which tuned it, were removed on 2026-09-30.) The trigger also waits until the pre-trigger ring has
+wrapped, so the saved movie has its full history. These checks reduce false
+triggers but do not prove ball identity; validate tee geometry and thresholds
+with real shots. Self-trigger needs an IQ16 profile: the IQ8 dense profiles are
+rejected at startup. Full capture is a diagnostic alternative, not a longer
+recording window.
+
+The front end (floor, watch region, trace) is `firmware/iwr6843/l3_trigger.c`;
+the club track and its range-only impact are `l3_club_track.c` and `l3_impact.c`.
+`tests/test_iwr6843_firmware_trigger.py` and `test_iwr6843_firmware_replay.py`
+build them on the host.
+Flash an image built from the matching firmware.
+
+## IWR6843 dump viewer and label tools
+
+These are scripts, not server flags. Run them with `uv run python`.
+
+| Command | Description |
+|---------|-------------|
+| `scripts/iwr6843/dump_viewer.py [--dir DIR] [--host H] [--port P] [--no-browser]` | Dump viewer. **Annotate tracks** lets you click the ball or club onto the range-time map (click the same frame again to move a point, shift-click to remove, **Seed from firmware** to start from the firmware's points); **reviewed** + **Save labels** writes `<dump>.l3dump.labels.json` next to the dump. Annotate works only on a capture chosen from the list, not an uploaded file. Reload the page to pick up edits to it |
+| `scripts/analysis/fit_constants.py --update-baseline` | Rescore every labelled dump and write `tests/radar/recordings/label_baseline.json`. The labelled-replay test fails if a dump has no baseline entry or scores below it |
+| `scripts/analysis/fit_constants.py [--dir DIR] [--passes N] [--only PREFIX]` | Constants sweep. Replays the labelled dumps in `--dir` (default `tests/radar/recordings`) with each runtime config field in `src/openflight/iwr6843/tunables.py` ([the table](constants.md#iwr6843-firmware-tunables)) varied, `--passes` times (default 2), optionally only fields whose name starts with `PREFIX`. Prints a report and edits nothing; leave rows with flat n/n alone. It does not cover the `#define`s in the C headers |
+| `scripts/analysis/no_ball_replay.py DIR [DIR ...] [--threshold DB] [--list]` | No-ball prototype (#425). Searches each dump's MTI range-time map for something leaving the tee outward at ball speed (`openflight.iwr6843.outward_line`) and scores the verdict against the labels, or the session log's OPS shots. A `no_ball` keeps the shot when the OPS ball speed fits its club speed (smash 1.0-2.4) or is under 15 m/s. Prints counts; nothing acts on the verdict yet |
+
+### What the dump viewer replays and shows
+
+The replay starts from what the board ran, each value from the first source that has it:
+
+| Setting | Page | Fire record (v11+) | Session log | Otherwise |
+| --- | --- | --- | --- | --- |
+| Tee bin, trigger SNR | ✓ | ✓ | `triggerCfg`, else the logged tee distance's tape bin (+ array depth, the calibration's range bias and correction, as the kiosk aims) | 32, SNR 1 |
+| Locked ball, follow lead | ✓ | ✓ (follow mode only) | – | no ball, lead 0 |
+| Radar and ball heights | ✓ | – | `radar_height_m`, `ball_height_m` | board calibration |
+
+A folder `manifest.json` overrides the fire record and the session log. Heights outside 0.02-0.6 m keep the firmware's default, as the board does.
+
+| Shown | From |
+| --- | --- |
+| **board fire** chip: rule, aim and its source, locked ball, lead, notice time, floor and threshold, frames the floor was built over, predicted impact, end and leave rules | Fire record (v11; aim fields v12) |
+| Board's club points (diamonds), aim and locked bins, tee band, trigger region and predicted impact on the range map | Fire record |
+| **Static scene**: what stands still in each bin, with the record's strongest return per bin since arming | Clutter map (v10+) and fire record |
+| **mount** chip: the heights the ball fit and swing zone used, and where each came from | Page, session log or calibration |
 
 ## Inclinometer
 
@@ -132,6 +198,7 @@ Outbound connectors and battery status.
 | Flag | Type / default | Description |
 | --- | --- | --- |
 | `--battery` | — | Show battery and external-power status using the selected provider (`geekworm`, or `mock` for a simulated battery) |
+| `--ble` | flag | Advertise completed shots over Bluetooth LE for the OpenFlight iOS app |
 | `--sim` | flag | Enable simulator connectors from config/sim.json (GSPro / OpenGolfSim / PAR-TEE). Off by default. |
 
 ## High-speed camera capture
@@ -141,6 +208,17 @@ Optional rolling-buffer capture and replay. See [camera setup](../camera/README.
 | Flag | Type / default | Description |
 | --- | --- | --- |
 | `--camera-capture` | flag | Enable high-speed rolling-buffer capture and replay |
+| `--camera-shot-analysis` | flag | Enable camera capture with experimental impact-aware ball and club analysis instead of the legacy camera analyzer. Not with `--mock` |
+
+Flight model air. The ballistic carry uses the day's air density instead of
+the standard 1.225 kg/m3 when these are given (`openflight.environment`).
+
+| Flag | Type | Description |
+|------|------|-------------|
+| `--temperature-c` | float | Air temperature, default 15 C |
+| `--pressure-hpa` | float | Station pressure; default standard, or from altitude |
+| `--humidity` | float | Relative humidity 0..1, default 0 |
+| `--altitude-m` | float | Range altitude for the pressure when no barometer |
 | `--camera-capture-width` | int; default `640` | Capture width |
 | `--camera-capture-height` | int; default `400` | Capture height |
 | `--camera-capture-fps` | float; default `300` | Capture frame rate |
