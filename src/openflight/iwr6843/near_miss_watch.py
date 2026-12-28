@@ -12,12 +12,18 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import astuple, replace
 
 from .near_miss import NearMiss, NearMissReport
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_INTERVAL_S = 3.0
+
+
+def _identity(record: NearMiss) -> tuple:
+    """What stays the same when a held record is read again: all but its place and age."""
+    return astuple(replace(record, index=0, age_ms=0.0))
 
 
 class NearMissWatcher:
@@ -37,6 +43,7 @@ class NearMissWatcher:
         self._read = read
         self.interval_s = float(interval_s)
         self._count: int | None = None
+        self._held: set[tuple] = set()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -63,10 +70,18 @@ class NearMissWatcher:
         """Log and return the finished swings recorded since the last read."""
         previous = self._count
         self._count = report.count
+        finished = [record for record in report.records if not record.open]
+        # A weak swing replaces a weak one on the board, so the count can grow
+        # by more than the records that are new.
+        held = self._held
+        self._held = {_identity(record) for record in finished}
         if previous is None or report.count < previous:
             return []
-        finished = [record for record in report.records if not record.open]
-        new = finished[: report.count - previous][::-1]
+        new = [
+            record
+            for record in finished[: report.count - previous]
+            if _identity(record) not in held
+        ][::-1]
         now = time.time()
         for record in new:
             at = time.strftime("%H:%M:%S", time.localtime(now - record.age_ms / 1000.0))

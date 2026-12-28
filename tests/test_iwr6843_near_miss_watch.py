@@ -36,6 +36,15 @@ def test_logs_each_new_swing_once_oldest_first(caplog):
     assert "3 club points at bin 41.0" in caplog.text
 
 
+def test_a_replaced_weak_swing_does_not_repeat_the_ones_behind_it():
+    watcher = NearMissWatcher(lambda _on_read: True)
+    watcher.note(report(0))
+    assert bins(watcher.note(report(2, 30.0, 42.0))) == [42.0, 30.0]
+
+    # Two more weak swings, each in the newest slot: 42.0 is still held.
+    assert bins(watcher.note(report(4, 31.0, 42.0))) == [31.0]
+
+
 def test_waits_for_a_swing_to_finish():
     watcher = NearMissWatcher(lambda _on_read: True)
     watcher.note(report(0))
