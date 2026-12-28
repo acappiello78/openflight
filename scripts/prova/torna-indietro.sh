@@ -15,4 +15,4 @@ for f in run-openflight.sh run-openflight-prova.sh; do
     if [[ -f "$SALVA/$f" ]]; then cp -p "$SALVA/$f" "$HOME/$f"; fi
 done
 echo "FATTO: tornato a $(git rev-parse --short HEAD)"
-echo "Se avevi caricato il firmware 1.0.6, va ricaricato anche quello vecchio."
+echo "Se avevi caricato il firmware 1.0.6 o 1.0.7, va ricaricato anche quello vecchio."

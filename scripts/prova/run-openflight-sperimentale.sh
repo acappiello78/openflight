@@ -62,7 +62,7 @@ openflight_args=(
 scelta="$(DISPLAY="${DISPLAY:-:0}" /usr/bin/python3 "$HOME/scegli_scatto.py")" || scelta=suono
 [[ "$scelta" == annulla ]] && exit 0
 if [[ "$scelta" == radar ]]; then
-    # Scatta il radar TI (firmware 1.0.6). Il filo GATE va staccato dall'OPS243.
+    # Scatta il radar TI (firmware 1.0.7). Il filo GATE va staccato dall'OPS243.
     # Soglia 6: con quella predefinita (1) il 28 dic scattava sul rumore, anche a scena vuota.
     openflight_args+=(--iwr6843-self-trigger --iwr6843-self-trigger-snr 6)
 else
