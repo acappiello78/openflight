@@ -72,6 +72,8 @@ if [[ "$scelta" == radar ]]; then
     # Scatta il radar TI (firmware 1.0.7). Il filo GATE va staccato dall'OPS243.
     # Soglia 6: con quella predefinita (1) il 28 dic scattava sul rumore, anche a scena vuota.
     openflight_args+=(--iwr6843-self-trigger --iwr6843-self-trigger-snr 6)
+    # Scrive nel log perché ogni swing è stato scartato.
+    openflight_args+=(--iwr6843-log-near-misses)
 else
     scelta=suono
     # Il profilo usato il 23 dicembre.

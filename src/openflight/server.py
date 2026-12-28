@@ -168,6 +168,7 @@ iwr6843_runtime_config: dict = {"enabled": False}
 # Polls the firmware's ball-placement detector for the kiosk's setup banner
 # (the iwr_setup event). None unless the detector is on.
 iwr6843_setup_poller = None
+iwr6843_near_miss_watcher = None
 camera_capture_runtime = None
 camera_capture_config: dict = {"enabled": False}
 camera_replay_manager = None
@@ -533,6 +534,7 @@ def _cleanup_hardware_for_shutdown() -> bool:
         _run_shutdown_step("inclinometer stop", inclinometer_service.stop)
     if iwr6843_runtime:
         _run_shutdown_step("IWR6843 setup poll stop", _stop_iwr6843_setup_poller)
+        _run_shutdown_step("IWR6843 near-miss watch stop", _stop_iwr6843_near_miss_watcher)
         _run_shutdown_step("IWR6843 stop", iwr6843_runtime.stop)
     if power_monitor:
         _run_shutdown_step("battery monitor stop", power_monitor.stop)
@@ -2351,6 +2353,24 @@ def _stop_iwr6843_setup_poller() -> None:
     if iwr6843_setup_poller is not None:
         iwr6843_setup_poller.stop()
         iwr6843_setup_poller = None
+
+
+def _start_iwr6843_near_miss_watcher() -> None:
+    """Log every swing the self-trigger refused (iwr6843/near_miss_watch.py)."""
+    global iwr6843_near_miss_watcher  # pylint: disable=global-statement
+    from .iwr6843.near_miss_watch import (  # pylint: disable=import-outside-toplevel
+        NearMissWatcher,
+    )
+
+    iwr6843_near_miss_watcher = NearMissWatcher(iwr6843_runtime.read_near_misses)
+    iwr6843_near_miss_watcher.start()
+
+
+def _stop_iwr6843_near_miss_watcher() -> None:
+    global iwr6843_near_miss_watcher  # pylint: disable=global-statement
+    if iwr6843_near_miss_watcher is not None:
+        iwr6843_near_miss_watcher.stop()
+        iwr6843_near_miss_watcher = None
 
 
 def _iwr6843_setup_status() -> dict:
@@ -6939,6 +6959,12 @@ def main():
         "(4.7 cm each) short of the locked ball. Needs firmware 1.0.6 (default: 0, the ball)",
     )
     parser.add_argument(
+        "--iwr6843-log-near-misses",
+        action="store_true",
+        help="With --iwr6843-self-trigger: log why each swing that did not fire was refused, "
+        "read from the board every few seconds (firmware 1.0.7; for diagnosis)",
+    )
+    parser.add_argument(
         "--iwr6843-setup-poll-s",
         type=float,
         default=1.0,
@@ -7510,6 +7536,8 @@ def main():
             array_depth_source=iwr6843_array_depth_source,
         ):
             iwr6843_runtime_config["host_angles"] = args.iwr6843_host_angles
+            if args.iwr6843_log_near_misses:
+                _start_iwr6843_near_miss_watcher()
             calibration = iwr6843_runtime.calibration
             ball_speed_correction_distance_ft = (
                 _iwr6843_tee_range_m(args, iwr6843_array_depth_m) * 3.28084
