@@ -29,6 +29,7 @@ import numpy as np
 
 from openflight.iwr6843 import firmware_host as fw, tunables
 from openflight.iwr6843.dump import clutter_map_struct, is_range_snapshot, parse_dump
+from openflight.iwr6843.near_miss import NearMiss, parse_near_miss_reply
 from openflight.iwr6843.self_trigger import BALL_SNR_MAX, check_ball_snr
 from openflight.iwr6843.tracking import RANGE_SPAN_M, same_tx_loop_period_s
 
@@ -802,6 +803,10 @@ class ReplayResult:
     # The board's fire record from a version 11 dump (fire_record.parse_fire_record),
     # when it fired; the replay's trigger floor started from it.
     fire_record: dict | None = None
+    # The swings the self-trigger did not fire on, as "triggerLog nearmiss"
+    # reports them (#427): the one going on at the end first, then the
+    # recorded ones, newest first; ``frame`` is the replay's.
+    near_misses: tuple[NearMiss, ...] = ()
 
     @property
     def retain_windows(self) -> list[RetainSummary]:
@@ -864,6 +869,24 @@ def _angle_summary(obs: fw.AngleObs) -> AngleSummary:
         elevation_peak_ratio=float(obs.elevationPeakRatio),
         confidence=float(obs.confidence),
     )
+
+
+def _near_misses(lib, near: fw.NearMiss, frame_us: int, frames: list[int]) -> tuple[NearMiss, ...]:
+    """The near-miss log as ``triggerLog nearmiss`` prints it, read back the
+    way the kiosk reads the board's, with each record's capture frame
+    (``frames[tick - 1]``: the frame each tick of the log was)."""
+    lines = [fw.c_text(lib.l3_nearmiss_format, ctypes.byref(near), cap=96)]
+    for index in range(lib.l3_nearmiss_records(ctypes.byref(near))):
+        ref = ctypes.byref(near)
+        lines.append(fw.c_text(lib.l3_nearmiss_format_record, ref, index, frame_us, cap=192))
+        lines.append(fw.c_text(lib.l3_nearmiss_format_range, ref, index, cap=192))
+        lines.append(fw.c_text(lib.l3_nearmiss_format_leave, ref, index, cap=192))
+    report = parse_near_miss_reply("\n".join(lines))
+    out = []
+    for record in report.records:
+        tick = int(lib.l3_nearmiss_record(ctypes.byref(near), record.index).contents.tick)
+        out.append(replace(record, frame=frames[tick - 1] if 0 < tick <= len(frames) else None))
+    return tuple(out)
 
 
 def _delivery_summary(delivery: fw.Delivery) -> DeliverySummary | None:
@@ -1190,13 +1213,20 @@ def replay_dump(
 
     impact_cfg = fw.ImpactCfg()
     lib.l3_impact_cfg_defaults(ctypes.byref(impact_cfg))
+    tunables.apply_overrides(config.overrides, "impact", impact_cfg)
     # The range-only impact: the self-trigger (l3_impact_update_range).
     impact = fw.Impact()
     lib.l3_impact_init(ctypes.byref(impact), ctypes.byref(impact_cfg))
+    # What a swing that does not fire came closest to (l3_nearmiss.h, #427),
+    # and the frame each of its ticks was.
+    near = fw.NearMiss()
+    lib.l3_nearmiss_init(ctypes.byref(near), None)
+    near_frames: list[int] = []
     # The ball-leave fallback (l3_leave_update): fires when the club rules miss.
     leave_cfg = fw.LeaveCfg()
     lib.l3_leave_cfg_defaults(ctypes.byref(leave_cfg))
     leave_cfg.binWidthM = RANGE_SPAN_M / config.fft_size
+    tunables.apply_overrides(config.overrides, "leave", leave_cfg)
     leave = fw.Leave()
     lib.l3_leave_init(ctypes.byref(leave), ctypes.byref(leave_cfg))
     # destination: where the ball is (band, ball position, fit, ball track);
@@ -1518,6 +1548,14 @@ def replay_dump(
             leave_frame = frame
         appended = lib.l3_track_update(ctypes.byref(track), targets, found, frame, timestamp_us)
         lib.l3_swing_floor_update(ctypes.byref(swing_floor), 1 if track.active else 0, trig.floor)
+        if appended and track.lastTargetIndex < found:
+            # l3_considerSelfTrigger: the club's newest return, for a near miss.
+            lib.l3_nearmiss_club_point(
+                ctypes.byref(near),
+                targets[track.lastTargetIndex].rangeBin,
+                targets[track.lastTargetIndex].snr,
+                track.count,
+            )
         if band_enabled:
             # An active club track freezes the band where it stands; an idle
             # frame thaws it and feeds the whole window it scored to the map.
@@ -1604,6 +1642,20 @@ def replay_dump(
         # sound-triggered recording's impact is post_from_frame, so nothing
         # before it fires.
         fired = bool(ranged or left) and not early
+        if fired_frame is None:
+            # l3_considerSelfTrigger: a frame nothing fired on is shown to the
+            # near-miss log; the fire drops the swing going on.
+            if fired:
+                lib.l3_nearmiss_fired(ctypes.byref(near))
+            elif not (ranged or left):
+                lib.l3_nearmiss_observe(
+                    ctypes.byref(near),
+                    ctypes.byref(club_in),
+                    ctypes.byref(impact),
+                    ctypes.byref(leave),
+                    float(trig.cfg.snr),
+                )
+                near_frames.append(frame)
         if fired and fired_frame is None:
             fired_frame = frame
         # The shot machine, as l3_shotObserve feeds it; IMPACT arms the ball tracker.
@@ -1636,14 +1688,12 @@ def replay_dump(
                 ball_position,
                 shot_in.impactTimestampUs,
             )
-        if fired and left and ball_track.armed:
+        seed_points = lib.l3_leave_seed_points(ctypes.byref(leave)) if fired else 0
+        if seed_points and ball_track.armed:
             # l3_considerSelfTrigger: the fallback's late fire (the club's rule
-            # may have fired too) seeds the flight with the ball's two points.
-            if lib.l3_ball_track_seed(
-                ctypes.byref(ball_track),
-                ctypes.byref(leave.startTarget),
-                ctypes.byref(leave.stepTarget),
-            ):
+            # may have fired too), or its candidate still waiting when the
+            # club's rule fired, seeds the flight with the ball's points.
+            if lib.l3_ball_track_seed(ctypes.byref(ball_track), leave.point, seed_points):
                 for index in range(ball_track.core.count):
                     point = fw.TrackPoint()
                     lib.l3_track_point(ctypes.byref(ball_track.core), index, ctypes.byref(point))
@@ -1739,6 +1789,7 @@ def replay_dump(
         frames=frames,
         points=points,
         fire_record=fire_record,
+        near_misses=_near_misses(lib, near, frame_us, near_frames),
         fired_frame=fired_frame,
         impact_timestamp_us=int(impact.impactTimestampUs) if impact.fired else None,
         delivery=_delivery_summary(delivery),
@@ -1836,7 +1887,7 @@ def _banded_window_targets(  # pylint: disable=too-many-arguments
     if leave is not None and band.valid:
         leaving = (fw.TargetObs * fw.OBS_MAX_TARGETS)()
         n_leaving = lib.l3_leave_targets(
-            ctypes.byref(leave.cfg),
+            ctypes.byref(leave),
             ctypes.byref(params),
             obs,
             window_start,
@@ -1934,6 +1985,17 @@ def _scan_pre_impact(  # pylint: disable=too-many-arguments,too-many-locals
         ctypes.byref(club),
         ctypes.byref(leave_span),
     )
+    # A ball the fallback waits to see again: its stretch follows the candidate.
+    expected_bin = ctypes.c_float()
+    if lib.l3_leave_expected(ctypes.byref(leave), timestamp_us, ctypes.byref(expected_bin)):
+        lib.l3_scan_leave_follow(
+            ctypes.byref(scan_cfg),
+            window_start,
+            window_count,
+            ctypes.byref(band),
+            expected_bin,
+            ctypes.byref(leave_span),
+        )
     chunk = fw.Span()
     if idle:
         lib.l3_scan_map_chunk(
@@ -1958,7 +2020,7 @@ def _scan_pre_impact(  # pylint: disable=too-many-arguments,too-many-locals
     if band.valid and leave_span.count > 0:
         leaving = (fw.TargetObs * fw.OBS_MAX_TARGETS)()
         n_leaving = lib.l3_leave_targets(
-            ctypes.byref(leave.cfg),
+            ctypes.byref(leave),
             ctypes.byref(params),
             _span_obs(window_obs, window_start, leave_span),
             leave_span.first,

@@ -65,6 +65,7 @@ HOST_SOURCES = (
     "l3_timing.c",
     "l3_window.c",
     "l3_fire.c",
+    "l3_nearmiss.c",
     "l3_notice.c",
 )
 
@@ -99,7 +100,25 @@ IMPACT_CAUSE_NAMES = ("none", "crossing", "end")
 # l3_zone.h: reason bit i is ZONE_REASON_NAMES[i]; 0 is inside.
 ZONE_REASON_NAMES = ("no_angles", "short", "past", "left", "right", "low", "high")
 LEAVE_CLUB_MIN_POINTS = 2  # l3_leave.h
-LEAVE_WHY_NAMES = ("none", "noclub", "idle", "far", "stood", "started", "slow", "fired")
+LEAVE_WHY_NAMES = (
+    "none",
+    "noclub",
+    "idle",
+    "far",
+    "stood",
+    "started",
+    "slow",
+    "fired",
+    "confirming",
+    "unconfirmed",
+)
+# l3_nearmiss.h
+NEARMISS_KEEP = 3  # L3_NEARMISS_KEEP
+NEARMISS_RANGE_NAMES = ("none", "no_approach", "no_line", "few_points", "passed", "pending")
+NEARMISS_LEAVE_NAMES = ("none", "unconfirmed", "confirming")
+NEARMISS_RULE_NAMES = ("none", "range", "leave")
+LEAVE_POINTS = 4  # L3_LEAVE_POINTS
+LEAVE_MAX_CONFIRM_FRAMES = 8  # L3_LEAVE_MAX_CONFIRM_FRAMES
 
 # l3_impact_fit.h
 FIT_MAX_POINTS = 8
@@ -737,6 +756,7 @@ class ImpactCfg(ctypes.Structure):
         ("endM", ctypes.c_float),
         ("endMinMps", ctypes.c_float),
         ("endOnRelease", ctypes.c_uint8),
+        ("minPoints", ctypes.c_uint32),
     ]
 
 
@@ -1025,6 +1045,10 @@ class LeaveCfg(ctypes.Structure):
         ("clubHoldFrames", ctypes.c_uint32),
         ("clubNearBins", ctypes.c_float),
         ("newBins", ctypes.c_float),
+        ("confirmFrames", ctypes.c_uint32),
+        ("confirmHits", ctypes.c_uint32),
+        ("confirmBins", ctypes.c_float),
+        ("confirmSnr", ctypes.c_float),
     ]
 
 
@@ -1134,6 +1158,9 @@ class Leave(ctypes.Structure):
         ("fired", ctypes.c_uint8),
         ("why", ctypes.c_uint8),
         ("started", ctypes.c_uint8),
+        ("confirming", ctypes.c_uint8),
+        ("confirmLooked", ctypes.c_uint8),
+        ("confirmHit", ctypes.c_uint8),
         ("clubHold", ctypes.c_uint32),
         ("prevCount", ctypes.c_uint32),
         ("prevBins", ctypes.c_float * OBS_MAX_TARGETS),
@@ -1141,8 +1168,8 @@ class Leave(ctypes.Structure):
         ("startUs", ctypes.c_uint32),
         ("speedMps", ctypes.c_float),
         ("impactTimestampUs", ctypes.c_uint32),
-        ("startTarget", TargetObs),
-        ("stepTarget", TargetObs),
+        ("points", ctypes.c_uint32),
+        ("point", TargetObs * LEAVE_POINTS),
         ("counters", ctypes.c_uint32 * len(LEAVE_WHY_NAMES)),
     ]
 
@@ -1296,6 +1323,53 @@ class FitEstimate(ctypes.Structure):
         ("timeUs", ctypes.c_float),
         ("sigmaUs", ctypes.c_float),
         ("speedMps", ctypes.c_float),
+    ]
+
+
+class NearMissCfg(ctypes.Structure):
+    """``l3_nearmiss_cfg_t``."""
+
+    _fields_ = [("idleFrames", ctypes.c_uint32)]
+
+
+class NearMissRec(ctypes.Structure):
+    """``l3_nearmiss_rec_t``: how far each rule got on one swing that did not fire."""
+
+    _fields_ = [
+        ("tick", ctypes.c_uint32),
+        ("rangeWhy", ctypes.c_uint8),
+        ("fitWhy", ctypes.c_uint8),
+        ("clubPoints", ctypes.c_uint8),
+        ("leaveWhy", ctypes.c_uint8),
+        ("ballPoints", ctypes.c_uint8),
+        ("ballHits", ctypes.c_uint8),
+        ("clubBin", ctypes.c_float),
+        ("clubSnr", ctypes.c_float),
+        ("clubNeed", ctypes.c_float),
+        ("clubMps", ctypes.c_float),
+        ("offsetS", ctypes.c_float),
+        ("ballBin", ctypes.c_float),
+        ("ballSnr", ctypes.c_float),
+        ("ballNeed", ctypes.c_float),
+        ("ballMps", ctypes.c_float),
+    ]
+
+
+class NearMiss(ctypes.Structure):
+    """``l3_nearmiss_t``: the swing going on and the last recorded ones (#427)."""
+
+    _fields_ = [
+        ("cfg", NearMissCfg),
+        ("open", ctypes.c_uint8),
+        ("clubRun", ctypes.c_uint8),
+        ("ticks", ctypes.c_uint32),
+        ("lastTick", ctypes.c_uint32),
+        ("count", ctypes.c_uint32),
+        ("kept", ctypes.c_uint32),
+        ("clubBin", ctypes.c_float),
+        ("clubSnr", ctypes.c_float),
+        ("cur", NearMissRec),
+        ("rec", NearMissRec * NEARMISS_KEEP),
     ]
 
 
@@ -2138,6 +2212,25 @@ _SIGNATURES: dict[str, tuple[list, object]] = {
     "l3_fire_record_set_aim": ([_P(FireRecord), _P(TrigDest), _U32], None),
     "l3_fire_record_format_aim": ([_P(FireRecord), *_TEXT], ctypes.c_int32),
     "l3_fire_record_size": ([], _U32),
+    # l3_nearmiss.h
+    "l3_nearmiss_cfg_defaults": ([_P(NearMissCfg)], None),
+    "l3_nearmiss_init": ([_P(NearMiss), _P(NearMissCfg)], None),
+    "l3_nearmiss_range_name": ([ctypes.c_uint8], ctypes.c_char_p),
+    "l3_nearmiss_leave_name": ([ctypes.c_uint8], ctypes.c_char_p),
+    "l3_nearmiss_rule_name": ([ctypes.c_uint8], ctypes.c_char_p),
+    "l3_nearmiss_rule": ([_P(NearMissRec)], ctypes.c_uint8),
+    "l3_nearmiss_club_point": ([_P(NearMiss), _F32, _F32, _U32], None),
+    "l3_nearmiss_observe": (
+        [_P(NearMiss), _P(FitEstimate), _P(Impact), _P(Leave), _F32],
+        None,
+    ),
+    "l3_nearmiss_fired": ([_P(NearMiss)], None),
+    "l3_nearmiss_records": ([_P(NearMiss)], _U32),
+    "l3_nearmiss_record": ([_P(NearMiss), _U32], _P(NearMissRec)),
+    "l3_nearmiss_format": ([_P(NearMiss), *_TEXT], ctypes.c_int32),
+    "l3_nearmiss_format_record": ([_P(NearMiss), _U32, _U32, *_TEXT], ctypes.c_int32),
+    "l3_nearmiss_format_range": ([_P(NearMiss), _U32, *_TEXT], ctypes.c_int32),
+    "l3_nearmiss_format_leave": ([_P(NearMiss), _U32, *_TEXT], ctypes.c_int32),
     "l3_notice_init": ([_P(NoticeQueue)], None),
     "l3_notice_push": ([_P(NoticeQueue), ctypes.c_char_p, ctypes.c_uint8], ctypes.c_int32),
     "l3_notice_pop": ([_P(NoticeQueue), *_TEXT], ctypes.c_int32),
@@ -2150,6 +2243,7 @@ _SIGNATURES: dict[str, tuple[list, object]] = {
         [_P(ScanCfg), _U32, _U32, _U32, _U32, _P(Band), _P(Span), _P(Span), _P(Span)],
         None,
     ),
+    "l3_scan_leave_follow": ([_P(ScanCfg), _U32, _U32, _P(Band), _F32, _P(Span)], None),
     "l3_scan_map_chunk": ([_P(ScanCfg), _U32, _U32, _P(Band), _P(ctypes.c_uint32), _P(Span)], None),
     "l3_scan_post": (
         [_P(ScanCfg), _U32, _U32, _P(Band), ctypes.c_uint8, _F32, _F32, ctypes.c_uint8, _F32]
@@ -2190,7 +2284,7 @@ _SIGNATURES: dict[str, tuple[list, object]] = {
     "l3_leave_why_name": ([ctypes.c_uint8], ctypes.c_char_p),
     "l3_leave_club_near": ([_P(LeaveCfg), ctypes.c_uint8, _U32, _F32, _F32], ctypes.c_uint8),
     "l3_leave_targets": (
-        [_P(LeaveCfg), _P(ObsParams), _P(BinObs), _U32, _U32, _U32, _U32, _F32]
+        [_P(Leave), _P(ObsParams), _P(BinObs), _U32, _U32, _U32, _U32, _F32]
         + [_P(TargetObs), _U32, _P(ctypes.c_float)],
         _U32,
     ),
@@ -2198,6 +2292,8 @@ _SIGNATURES: dict[str, tuple[list, object]] = {
         [_P(Leave), _P(TargetObs), _U32, _F32, _F32, ctypes.c_uint8],
         ctypes.c_int32,
     ),
+    "l3_leave_expected": ([_P(Leave), _U32, _P(ctypes.c_float)], ctypes.c_uint8),
+    "l3_leave_seed_points": ([_P(Leave)], _U32),
     "l3_leave_format": ([_P(Leave), *_TEXT], ctypes.c_int32),
     "l3_impact_format": ([_P(Impact), *_TEXT], ctypes.c_int32),
     # l3_impact_fit.h
@@ -2321,7 +2417,7 @@ _SIGNATURES: dict[str, tuple[list, object]] = {
         ],
         None,
     ),
-    "l3_ball_track_seed": ([_P(BallTrack), _P(TargetObs), _P(TargetObs)], ctypes.c_int32),
+    "l3_ball_track_seed": ([_P(BallTrack), _P(TargetObs), _U32], ctypes.c_int32),
     "l3_ball_track_update": ([_P(BallTrack), _P(TargetObs), _U32, _U32, _U32], ctypes.c_int32),
     "l3_ball_track_update_joint": (
         [_P(BallTrack), _P(TargetObs), _U32, _U32, _U32, _U32],
@@ -2618,6 +2714,13 @@ __all__ = [
     "IMPACT_CAUSE_NAMES",
     "IMPACT_WHY_NAMES",
     "LEAVE_WHY_NAMES",
+    "NEARMISS_KEEP",
+    "NEARMISS_LEAVE_NAMES",
+    "NEARMISS_RANGE_NAMES",
+    "NEARMISS_RULE_NAMES",
+    "NearMiss",
+    "NearMissCfg",
+    "NearMissRec",
     "MEAS_FALLBACK",
     "MEAS_IMPLAUSIBLE",
     "MEAS_MEASURED",

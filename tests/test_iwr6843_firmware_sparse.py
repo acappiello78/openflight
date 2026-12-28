@@ -384,13 +384,13 @@ def test_club_track_rides_the_trigger_pass_and_prints_from_trigger_log():
     assert "l3_track_format_status(&gClubTrack, gClubTrackDest, line, sizeof(line));" in log
     assert "l3_track_format_point(&point, gClubTrackDest, line, sizeof(line));" in log
     assert (
-        'CLI_write("Error: triggerLog [trace|track|shot|fire|result|outward|perf|timing|frames|cal|clear]\\n");'
+        'CLI_write("Error: triggerLog [trace|track|shot|fire|nearmiss|result|outward|perf|timing|frames|cal|clear]\\n");'
         in log
     )
     assert (
-        "triggerLog [trace|track|shot|fire|result|outward|perf|timing|frames|cal|clear]: floor, "
-        "trace, club, shot, fire record, result, no-ball verdict, perf, detect timing, stored "
-        "frames, calibration" in source
+        "triggerLog [trace|track|shot|fire|nearmiss|result|outward|perf|timing|frames|cal|clear]: floor, "
+        "trace, club, shot, fire record, near misses, result, no-ball verdict, perf, detect timing, "
+        "stored frames, calibration" in source
     )
 
 
@@ -565,11 +565,16 @@ def test_calibration_and_impact_are_configured_through_track_cfg_sub_modes():
     assert "l3_cal_set_element(&gRadarCal, index, values[2], values[1])" in elem
     assert "values[0] >= (float)L3_CAL_MAX_VIRTUAL" in elem
     impact = _function("static int32_t l3_cli_trackCfgImpact(")
-    # The horizon, then an optional approach-end distance, end speed and
-    # end-on-release: the old five-value line of the geometric detector is
-    # refused.
+    # The horizon, then an optional approach-end distance, end speed,
+    # end-on-release and club points the rules need (#426). The old five-value
+    # line of the geometric detector is still refused: it carried a confidence
+    # (not 0 or 1) where end-on-release is and an armed flag (under 3) where
+    # the points are.
     assert "uint32_t count = (argc >= 4) ? (uint32_t)(argc - 2) : 1U;" in impact
-    assert "count > 4U || l3_parseFloats(argc, argv, 2, count, values) != 0" in impact
+    assert "count > 5U || l3_parseFloats(argc, argv, 2, count, values) != 0" in impact
+    assert "values[4] < 3.0F || values[4] > (float)L3_IMPACT_MAX_POINTS" in impact
+    assert "values[4] != (float)(uint32_t)values[4]" in impact
+    assert "gImpactCfg.minPoints = (uint32_t)values[4];" in impact
     assert "values[1] > L3_IMPACT_END_MAX_M" in impact
     assert "values[2] > L3_IMPACT_END_MAX_MPS" in impact
     assert "gImpactCfg.horizonS = values[0];" in impact
@@ -687,13 +692,13 @@ def test_trigger_log_shot_prints_the_machine_the_ball_track_and_the_launch():
     assert "l3_launch_format(&gLaunch, line, sizeof(line));" in log
     assert "l3_track_point(&gBallTrack.core, index, &point)" in log
     assert (
-        'CLI_write("Error: triggerLog [trace|track|shot|fire|result|outward|perf|timing|frames|cal|clear]\\n");'
+        'CLI_write("Error: triggerLog [trace|track|shot|fire|nearmiss|result|outward|perf|timing|frames|cal|clear]\\n");'
         in log
     )
     assert (
-        "triggerLog [trace|track|shot|fire|result|outward|perf|timing|frames|cal|clear]: floor, "
-        "trace, club, shot, fire record, result, no-ball verdict, perf, detect timing, stored "
-        "frames, calibration" in source
+        "triggerLog [trace|track|shot|fire|nearmiss|result|outward|perf|timing|frames|cal|clear]: floor, "
+        "trace, club, shot, fire record, near misses, result, no-ball verdict, perf, detect timing, "
+        "stored frames, calibration" in source
     )
 
 
@@ -744,7 +749,7 @@ def test_every_stage_is_profiled_with_the_cpu_clock_and_printed_by_perf():
     assert "l3_profile_format_summary(&gProfile, line, sizeof(line));" in log
     assert "l3_profile_format(&gProfile, index, line, sizeof(line));" in log
     assert (
-        'CLI_write("Error: triggerLog [trace|track|shot|fire|result|outward|perf|timing|frames|cal|clear]\\n");'
+        'CLI_write("Error: triggerLog [trace|track|shot|fire|nearmiss|result|outward|perf|timing|frames|cal|clear]\\n");'
         in log
     )
 

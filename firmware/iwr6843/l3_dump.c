@@ -65,6 +65,7 @@
 #include "l3_band.h"
 #include "l3_impact.h"
 #include "l3_fire.h"
+#include "l3_nearmiss.h"
 #include "l3_notice.h"
 #include "l3_leave.h"
 #include "l3_outward.h"
@@ -557,6 +558,10 @@ static l3_timing_t         gTiming L3_HSRAM_DIAG;
  * into the version 11 dump and printed by "triggerLog fire"; cleared at
  * start and at every rearm, so valid=0 means no fire since. */
 static l3_fire_record_t   gFireRecord L3_HSRAM_DIAG;
+/* What each swing that did not fire came closest to (#427): "triggerLog
+ * nearmiss" prints it. Kept across rearms; the swing going on is dropped
+ * when the trigger fires. */
+static l3_nearmiss_t      gNearMiss L3_HSRAM_DIAG;
 static uint8_t             gTimingReady;
 static l3_timing_event_t   gDetectEvent;
 static uint32_t            gDetectRingEpoch = 0xFFFFFFFFU; /* L3_DETECT_POST_EPOCH */
@@ -3958,7 +3963,7 @@ static uint32_t l3_preImpactClubTargets(const l3_trig_obs_t *obs, uint32_t windo
     uint32_t found;
 
     if (gBand.valid && leave->count > 0U) {
-        uint32_t leaving = l3_leave_targets(&gLeave.cfg, params, &obs[leave->first - windowFirst],
+        uint32_t leaving = l3_leave_targets(&gLeave, params, &obs[leave->first - windowFirst],
                                             leave->first, leave->count, frameIndex, frameUs,
                                             gBand.hiBin, targets, L3_OBS_MAX_TARGETS,
                                             &gLeaveFloor);
@@ -4135,6 +4140,16 @@ static void l3_considerSelfTrigger(uint32_t slot)
         }
         l3_scan_pre(&gScanCfg, frame.binStart, windowCount, frame.binStart + first, count,
                     &gBand, &region, &club, &leave);
+        {
+            /* A ball the fallback waits to see again: read where it will be. */
+            float expectedBin;
+
+            if (l3_leave_expected(&gLeave, gPreFramesCaptured * (uint32_t)gFramePeriodUs,
+                                  &expectedBin)) {
+                l3_scan_leave_follow(&gScanCfg, frame.binStart, windowCount, &gBand,
+                                     expectedBin, &leave);
+            }
+        }
         if (!gClubTrack.active && !gDetectBehind) {
             l3_scan_map_chunk(&gScanCfg, frame.binStart, windowCount, &gBand, &gMapCursor,
                               &chunk);
@@ -4188,6 +4203,11 @@ static void l3_considerSelfTrigger(uint32_t slot)
                                    gPreFramesCaptured * (uint32_t)gFramePeriodUs);
         l3_profileStage(L3_PROF_CLUB_TRACK, ticks);
         l3_swing_floor_update(&gSwingFloor, gClubTrack.active, gTrig.floor);
+        if (appended && gClubTrack.lastTargetIndex < found) {
+            /* The club's newest return, should this swing not fire (#427). */
+            l3_nearmiss_club_point(&gNearMiss, targets[gClubTrack.lastTargetIndex].rangeBin,
+                                   targets[gClubTrack.lastTargetIndex].snr, gClubTrack.count);
+        }
         /* An active club track freezes the band where it stands; an idle
          * frame thaws it and feeds each span it scored to the map. */
         if (gImpactFitCfg.bandBins > 0.0F) {
@@ -4267,6 +4287,10 @@ static void l3_considerSelfTrigger(uint32_t slot)
             }
             ranged = l3_impact_update_range(&gRangeImpact, &clubIn, &clubNow,
                                             gPreFramesCaptured * (uint32_t)gFramePeriodUs);
+            if (!ranged && !left) {
+                /* Nothing fired: how close each rule came (#427). */
+                l3_nearmiss_observe(&gNearMiss, &clubIn, &gRangeImpact, &gLeave, gTrigCfg.snr);
+            }
         }
         l3_profileStage(L3_PROF_IMPACT, ticks);
     }
@@ -4311,13 +4335,16 @@ static void l3_considerSelfTrigger(uint32_t slot)
                             gPreFramesCaptured, teeBin, &gTrig, &gClubTrack, &gRangeImpact,
                             &gLeave, &gBand);
         l3_fire_record_set_aim(&gFireRecord, &gTrigDest, noticeUs);
+        /* The swing going on fired: not a near miss. */
+        l3_nearmiss_fired(&gNearMiss);
     }
     l3_shotObserve(placedBin, fired, impactUs);
-    if (left && gBallTrack.armed) {
-        /* The fallback fired (the club's rule may have too, as late): the
-         * ball is already too smeared to acquire, so its two points start
+    if (fired && gBallTrack.armed && l3_leave_seed_points(&gLeave) > 0U) {
+        /* The fallback fired (the club's rule may have too, as late), or it
+         * had a ball waiting to be seen again when the club's rule fired:
+         * the ball is already too smeared to acquire, so its points start
          * the flight. */
-        (void)l3_ball_track_seed(&gBallTrack, &gLeave.startTarget, &gLeave.stepTarget);
+        (void)l3_ball_track_seed(&gBallTrack, gLeave.point, l3_leave_seed_points(&gLeave));
     }
     if (!fired) {
         l3_noteTrigger(gClubTrack.active ? 7U : 5U, gTrig.floor);
@@ -4812,26 +4839,30 @@ static int32_t l3_cli_trackCfgElem(int32_t argc, char *argv[])
     return 0;
 }
 
-/* "trackCfg impact <horizonS> [endM [endMinMps [endOnRelease]]]": the
- * range-only impact fires when the club's crossing of the ball's range is
+/* "trackCfg impact <horizonS> [endM [endMinMps [endOnRelease [minPoints]]]]":
+ * the range-only impact fires when the club's crossing of the ball's range is
  * within horizonS of the frame's time, or when an approach at least
  * endMinMps, last seen within endM short of the ball, ends (endM 0 turns that
  * off; endMinMps 0 lets any usable approach arm it; endOnRelease 1 lets a
- * release end it too; left out keeps them). The geometric detector's
- * tolerance, speed, confidence and armed values went with it (2026-09-30),
- * so the old five-value line is refused. */
+ * release end it too; left out keeps them). minPoints is how many club points
+ * either rule needs (3: the rule before #426). The geometric detector's
+ * tolerance, speed, confidence and armed values went with it (2026-09-30):
+ * its five-value line carried a confidence where endOnRelease is and an armed
+ * flag where minPoints is, so it is still refused. */
 static int32_t l3_cli_trackCfgImpact(int32_t argc, char *argv[])
 {
-    float values[4];
+    float values[5];
     uint32_t count = (argc >= 4) ? (uint32_t)(argc - 2) : 1U;
 
-    if (count > 4U || l3_parseFloats(argc, argv, 2, count, values) != 0 ||
+    if (count > 5U || l3_parseFloats(argc, argv, 2, count, values) != 0 ||
         values[0] <= 0.0F ||
         (count >= 2U && (values[1] < 0.0F || values[1] > L3_IMPACT_END_MAX_M)) ||
         (count >= 3U && (values[2] < 0.0F || values[2] > L3_IMPACT_END_MAX_MPS)) ||
-        (count == 4U && values[3] != 0.0F && values[3] != 1.0F)) {
+        (count >= 4U && values[3] != 0.0F && values[3] != 1.0F) ||
+        (count == 5U && (values[4] < 3.0F || values[4] > (float)L3_IMPACT_MAX_POINTS ||
+                         values[4] != (float)(uint32_t)values[4]))) {
         CLI_write("Error: trackCfg impact <horizonS> [endM 0..2 [endMinMps 0..70 "
-                  "[endOnRelease 0|1]]]\n");
+                  "[endOnRelease 0|1 [minPoints 3..8]]]]\n");
         return -1;
     }
     l3_ensureRadarCal();  /* also fills the impact cfg's defaults once */
@@ -4842,8 +4873,11 @@ static int32_t l3_cli_trackCfgImpact(int32_t argc, char *argv[])
     if (count >= 3U) {
         gImpactCfg.endMinMps = values[2];
     }
-    if (count == 4U) {
+    if (count >= 4U) {
         gImpactCfg.endOnRelease = (values[3] != 0.0F) ? 1U : 0U;
+    }
+    if (count == 5U) {
+        gImpactCfg.minPoints = (uint32_t)values[4];
     }
     l3_impact_init(&gRangeImpact, &gImpactCfg);
     CLI_write("Done\n");
@@ -5747,10 +5781,11 @@ static const char *l3_outwardRun(void)
     return NULL;
 }
 
-/* CLI "triggerLog [trace|track|shot|fire|result|perf|timing|clear]". Bare: the
+/* CLI "triggerLog [trace|track|shot|fire|nearmiss|result|perf|timing|clear]". Bare: the
  * self-trigger front end's floor and threshold, then its configuration.
  * "track" prints the club track that fires; "trace" the raw-input trace
- * (see above); "clear" empties the trace and its maxima without touching
+ * (see above); "nearmiss" what the swings that did not fire came closest to
+ * (l3_nearmiss.h); "clear" empties the trace and its maxima without touching
  * the arm. */
 static int32_t l3_cli_triggerLog(int32_t argc, char *argv[])
 {
@@ -5919,6 +5954,23 @@ static int32_t l3_cli_triggerLog(int32_t argc, char *argv[])
         CLI_write("Done\n");
         return 0;
     }
+    if (argc == 2 && strcmp(argv[1], "nearmiss") == 0) {
+        /* The swings that did not fire (#427): the one going on first, then
+         * the recorded ones, newest first; three lines each. */
+        (void)l3_nearmiss_format(&gNearMiss, line, sizeof(line));
+        CLI_write("%s\n", line);
+        for (index = 0U; l3_nearmiss_format_record(&gNearMiss, index, (uint32_t)gFramePeriodUs,
+                                                   line, sizeof(line)) > 0;
+             index++) {
+            CLI_write("%s\n", line);
+            (void)l3_nearmiss_format_range(&gNearMiss, index, line, sizeof(line));
+            CLI_write("%s\n", line);
+            (void)l3_nearmiss_format_leave(&gNearMiss, index, line, sizeof(line));
+            CLI_write("%s\n", line);
+        }
+        CLI_write("Done\n");
+        return 0;
+    }
     if (argc == 2 && strcmp(argv[1], "track") == 0) {
         /* The club track: status with the fitted speed, then every held
          * point oldest first, distances in bins short of the destination. */
@@ -5943,7 +5995,7 @@ static int32_t l3_cli_triggerLog(int32_t argc, char *argv[])
         return 0;
     }
     if (argc != 1) {
-        CLI_write("Error: triggerLog [trace|track|shot|fire|result|outward|perf|timing|frames|cal|clear]\n");
+        CLI_write("Error: triggerLog [trace|track|shot|fire|nearmiss|result|outward|perf|timing|frames|cal|clear]\n");
         return -1;
     }
     /* The front end's floor and arming; "track" has the club track, which
@@ -6801,6 +6853,7 @@ static void l3_initTask(UArg arg0, UArg arg1)
     memset(&gProfile, 0, sizeof(gProfile));
     memset(&gTiming, 0, sizeof(gTiming));
     l3_fire_record_clear(&gFireRecord);
+    l3_nearmiss_init(&gNearMiss, NULL);
     /* The angle scan's steering rotors, before any task can estimate. */
     l3_angle_tables_init();
 
@@ -7059,7 +7112,7 @@ static void l3_initTask(UArg arg0, UArg arg1)
         "ball [status] | ball scan <firstBin> <count> | ball cfg <enable> <follow> [...]";
     cliCfg.tableEntry[18].cmdHandlerFxn = l3_cli_ball;
     cliCfg.tableEntry[17].cmd           = "triggerLog";
-    cliCfg.tableEntry[17].helpString    = "triggerLog [trace|track|shot|fire|result|outward|perf|timing|frames|cal|clear]: floor, trace, club, shot, fire record, result, no-ball verdict, perf, detect timing, stored frames, calibration";
+    cliCfg.tableEntry[17].helpString    = "triggerLog [trace|track|shot|fire|nearmiss|result|outward|perf|timing|frames|cal|clear]: floor, trace, club, shot, fire record, near misses, result, no-ball verdict, perf, detect timing, stored frames, calibration";
     cliCfg.tableEntry[17].cmdHandlerFxn = l3_cli_triggerLog;
     CLI_open(&cliCfg);
 }

@@ -8,6 +8,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **IWR6843 firmware 1.0.7: a near-miss log for the swings the trigger did
+  not fire on (#427).** A missed shot used to leave nothing: no capture and
+  no fire record. The board now keeps, for the last three swings it did not
+  fire on, how far each rule got (`l3_nearmiss.c`, `triggerLog nearmiss`):
+  for the range rules a club track with no approach line, a line the fit
+  refused, a line of too few points, or a crossing that stayed outside the
+  horizon; for the ball-leave fallback a candidate that was not seen again.
+  Each comes with the points, the last bin, its SNR against what was needed
+  and the speed. When the OPS or sound trigger gives the kiosk a shot the IWR
+  did not capture, the kiosk reads the log and writes an `iwr6843_near_miss`
+  entry to the session log. The replay keeps the same log and the dump viewer
+  shows it next to the board's fire. Replaying the 698 shared captures, 79 of
+  the 331 with a ball do not fire; 70 of them leave a near miss (29 a club
+  track with no approach line, 28 a line that was refused or too short, 13 a
+  crossing outside the horizon; 24 also a ball candidate not seen again) and 9
+  never had a club track of two points. The log is 224 B of HS-RAM (3.4 KB
+  left); DATA_RAM is unchanged. Not run on a board.
+- **Debug panel: the last shot's diagnostics and each radar's settings.** With
+  debug recording on, the Status tab lists for the last shot whether the
+  trigger was on time or early against the OPS243-A's impact, which rule
+  fired the IWR6843, whether the IWR6843 saw the ball, where the launch angle
+  came from, the board's verdict, the share of clipped OPS243-A samples and a
+  warning when the smash is not believable. A second block lists the settings
+  in force per radar (OPS243-A TX power, min magnitude and buffer split;
+  IWR6843 firmware, self-trigger SNR, range bin and tee distance), read-only.
+  Radar labels in the debug panel, the status menu and the capture overlay
+  now name the radar they belong to. Each row and each radar has an "i"
+  button: it opens how to read it and what the documentation says about it,
+  with the documentation's own diagrams (bundled from `docs/assets`; a UI
+  test fails when a quoted sentence or figure leaves the docs).
+- **Debug panel: the last shot as the dump viewer draws it.** With `--debug`
+  the Status tab draws the IWR6843's range × time map of the last shot, built
+  from the dump the readback saved: the moving energy, and over it the
+  targets, the club track and the ball track from the firmware's C code
+  replayed on the Pi, with where it fired and where it put impact. The club
+  points the board itself kept when it fired (the dump's fire record) are
+  drawn as their own marks, and the firmware's status lines are listed under
+  the map. Because the replay starts cold on the few frames the dump kept, a
+  check line says for each shot how many of the board's own club points the
+  replay's club track goes through, and each acquisition of the club track
+  is drawn as its own line. The server sends the picture on a new `debug_shot_view` socket
+  event once the shot is out, so the shot is not held up. The replay needs a
+  C compiler and the `firmware/` folder; without them the map and the
+  board's record are still drawn. `--mock-iwr6843-dump PATH` draws a recorded
+  dump for every mock shot.
 - **A tone when the radar is ready for the next shot (#474).** With `--debug`
   the IWR6843 reads each capture back for 7-9 seconds and sees no swing until
   it is armed again. The UI now plays two low pips at that moment, after a
@@ -415,6 +460,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   offset is still uncalibrated.
 
 ### Changed
+- **IWR6843 firmware 1.0.7: the self-trigger asks for more before it fires
+  (#426).** On the 2026-12-25 TrackMan session 38 captures fired on time and
+  23 fired early or in the backswing. Two rules change. The range rules (crossing and
+  approach end) now need a club-in line from four points, not three
+  (`trackCfg impact`'s new fifth value, `impact.minPoints`). The ball-leave
+  fallback no longer fires on one step outward at a ball's speed: the step
+  starts a candidate, and it fires once the candidate is seen again going on
+  in 2 of the next 3 frames, read at 4x the median beside its line, in a
+  stretch that follows the line (`leave.confirmFrames`, `confirmHits`,
+  `confirmBins`, `confirmSnr`; `confirmFrames` 0 is the old rule). The points
+  it was confirmed on, up to four, start the ball's flight. Replaying the 698
+  shared captures with the old rules and the new: captures without a ball that
+  fire go from 121 to 40, and captures with a ball from 280 to 246; of the
+  board's 43 wrong or rejected ball-leave fires, 35 fire again under the old
+  rule and none under the new. On the session's captures that fire again in
+  replay, early fires go from 6 to 0, the backswing fire from 1 to 0, rejected
+  triggers from 24 to 12 and on-time fires from 35 to 31. On the 71
+  sound-frozen swings with a ball, which run past the fire, 53 fire against
+  54, a median of 4 frames after launch against 3, and the ball track's points
+  on the hand label go from 485 to 527. The cost shows at 3 ms frames with the
+  band short of the ball: of the twenty 2026-08-24 kiosk recordings at that
+  day's tee bin, the two that only the ball's step fired no longer fire (the
+  ball shows past the band on one frame). A live capture ends on the board's own
+  fire, so what a later frame would have fired is not in it: the live
+  captures' lost fires are an upper bound; on the four labelled live captures
+  traced frame by frame, the fallback's old fire was on a return that was not
+  the ball. `openflight_iwr6843_v1.0.7.bin` (533,124 bytes, SHA-256
+  `87b5c9e9...d81d`) is in `firmware/releases/`; it links with 418 B of
+  DATA_RAM left. Not run on a board.
 - **IWR6843 ball track holds the ball alone.** Three changes, from four
   TrackMan shots read frame by frame. The post-impact scan now follows the
   ball search: after the tracker dropped a still return it searched beyond

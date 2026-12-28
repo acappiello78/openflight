@@ -20,21 +20,21 @@ once, then choose a profile by passing its `.cfg` to OpenFlight.
 
 | Component | Current value |
 |---|---|
-| Flash image | `firmware/releases/openflight_iwr6843_v1.0.6.bin` |
+| Flash image | `firmware/releases/openflight_iwr6843_v1.0.7.bin` |
 | Runtime configs | See [Choose A Profile](../iwr6843/index.md#choose-a-profile) |
 | Reference calibration | `config/iwr6843_calibration_reference.json` |
 | Native build | `make -C firmware build-native` |
 | Container build | `make -C firmware docker-build` |
-| Flash image size | 530,244 bytes |
-| Flash SHA-256 | `5322614f7a3c3e572235877e4f3c414c4dfef29b4ee5904456403810e2d575b2` |
+| Flash image size | 533,124 bytes |
+| Flash SHA-256 | `87b5c9e9c74194d6dfaa449d61571f6286a30d99efa485cd598b75d25ee7d81d` |
 | Validate on hardware | `uv run python scripts/hardware-test/test_iwr_firmware.py` (see [Firmware Feature Check](../iwr6843/verify.md#firmware-feature-check)) |
 | Dump format | Variable-width, timed complex range-FFT snapshots |
-| Release version | 1.0.6 (`firmware/VERSION`, semver); `openflight-firmware query` reads it back from a flashed board |
+| Release version | 1.0.7 (`firmware/VERSION`, semver); `openflight-firmware query` reads it back from a flashed board |
 
 Verify the checked-in image before flashing:
 
 ```bash
-sha256sum firmware/releases/openflight_iwr6843_v1.0.6.bin
+sha256sum firmware/releases/openflight_iwr6843_v1.0.7.bin
 ```
 
 After flashing, run the firmware CLI test suite on the Pi. It covers every
@@ -141,7 +141,7 @@ triggerLog [trace|track|shot|fire|result|outward|perf|timing|frames|cal|clear]
 trackCfg detectCore [dss|verify]
 trackCfg cal <pitchDeg> <yawDeg> <rollDeg> <azOffsetRad> <elOffsetDeg> <rangeBiasM>
 trackCfg elem <index> <phaseRad> <gain>
-trackCfg impact <horizonS> [endM [endMinMps [endOnRelease]]]
+trackCfg impact <horizonS> [endM [endMinMps [endOnRelease [minPoints]]]]
 captureCfg adaptive <enabled> <approachBins> <marginBins>
 ```
 
@@ -153,8 +153,10 @@ tee), 3 bins past it, and the strongest-loop statistic (`stat` 1; 0 selects the
 energy over all loops once the club is known to be seen). A longer line, one
 still carrying the gate's `minCoh minStep minSpeed minApproach`, is refused
 rather than half applied. `trackCfg impact <horizonS>` sets how close to the
-frame's time the club's predicted crossing must be (default 4 ms); the old
-five-value line of the removed geometric detector is refused.
+frame's time the club's predicted crossing must be (default 4 ms); `minPoints`
+(3-8, default 4) is how many club points either range rule needs. The old
+five-value line of the removed geometric detector is still refused: its fourth
+value was a confidence, not 0 or 1.
 
 `triggerLog fire` (firmware 1.0.5) prints the fire record: what the last fire
 since the rearm fired from. It holds the rule (`source=range|leave`,
@@ -164,6 +166,43 @@ offset, the band, and then one `firept` line per club point, oldest first.
 `valid=0` means no fire since the rearm. The same record rides in the dump
 (version 11, `dump_format.h`), and the replay starts its trigger floor from it
 instead of cold (#387).
+
+`triggerLog nearmiss` (#427, firmware 1.0.7) prints what the swings the
+trigger did not fire on came closest to (`l3_nearmiss.c`). A frame offers
+something when the club track took a point and holds two or more, or the
+ball-leave fallback held a candidate. The closest each rule got is kept until
+64 frames pass with nothing offered, and the last three such swings are held
+across rearms; a fire drops the swing it ends. The swing going on comes
+first, then the recorded ones, newest first, three lines each:
+
+```text
+nearmiss n=<recorded since boot> held=<records below>
+nearmiss i=<index> open=<0|1> agems=<armed ms since its last frame> rule=<range|leave>
+nearrange i=<index> why=<none|no_approach|no_line|few_points|passed|pending> fit=<the club-in line's why> points=<n> bin=<club's last bin> snr=<its snr> need=<trigger snr> mps=<approach speed> offsetms=<crossing, + ahead>
+nearleave i=<index> why=<none|unconfirmed|confirming> points=<n> hits=<frames seen again> bin=<last bin> snr=<its snr> need=<confirmSnr> mps=<speed>
+```
+
+| `why` | What stopped the rule |
+|-------|-----------------------|
+| `no_approach` | A club track of two points or more that gave no approach line: under three points, or moving away (`points` is the track's) |
+| `no_line` | A downrange track of three points or more, but the fit refused the line (speed out of bounds, or too uncertain) |
+| `few_points` | A usable line with fewer points than `impact.minPoints` |
+| `pending` | Enough points, the crossing still ahead by more than the horizon when the track ended |
+| `passed` | Enough points, the crossing already behind by more than the horizon |
+| `confirming` | The fallback held a candidate that was still waiting to be seen again |
+| `unconfirmed` | The candidate was dropped: not seen again in enough of the frames after its step |
+
+A swing that got no further than `no_approach` is weak: noise and every
+backswing make one. It takes the place of a weak record before it, so weak
+ones never fill more than every other slot.
+
+`agems` counts armed frames only, so it stops while a capture is read back.
+The kiosk asks for the log when the OPS or sound trigger gives it a shot the
+IWR did not capture, and writes the answer to the session log as an
+`iwr6843_near_miss` entry. The replay keeps the same log
+(`ReplayResult.near_misses`, with each record's capture frame), and the dump
+viewer shows it as a chip next to the board's fire. The state is 224 B of
+HS-RAM (3.4 KB left).
 
 `triggerLog outward` (#425, firmware 1.0.6) answers whether anything left the
 tee at ball speed, so an air swing can be told from a shot:
@@ -312,6 +351,18 @@ fired 7 of the 9 labelled swings the release had fired, 2 frames after launch,
 and 1 of the 9 went unfired. `triggerLog track` prints which rule
 fired (`cause=crossing` or `cause=end`) and whether the end rule is armed.
 
+Neither rule fires on a club-in line fitted from fewer than four points
+(`minPoints`, #426). The fit takes three, and three points on a backswing or a
+waggle make a line as readily as a downswing does. Replaying the 698 shared
+captures with the rule at three and at four, captures without a ball that fire
+go from 121 to 66 and captures with a ball from 280 to 266; on the 2026-12-25
+TrackMan session's captures that fire again in replay, early fires go from 6 to
+3, rejected triggers from 24 to 15 and on-time fires from 35 to 31. A live
+capture ends on the board's own fire, so a fourth point one frame later is not
+in it: the fires lost are an upper bound. The result's impact fit still takes
+three points. `trackCfg impact`'s fifth value sets it (3 is the rule as it
+was).
+
 When the club is not seen before launch (the early 2026-08-09 captures lose it
 3-5 frames out), neither rule fires, so the ball leaving is a fallback
 (`l3_leave.c`, tee band on only). Before impact the band hides the ball; the
@@ -324,13 +375,44 @@ above the leaving ball. Three guards keep it off clutter and noise: it is armed
 only for 10 frames after the club track came within 10 bins of the band, a
 start from nothing must have had no return within a bin of it on the frame
 before (a standing ridge beyond a band set short of the ball always does), and
-the step must be a ball's speed. Impact is dated by running the two points back
-to the band's centre. By then the departing ball is too smeared for the ball
-tracker to start on, so the fallback's two points seed the flight
-(`l3_ball_track_seed`), whichever rule dated impact; the ball tracker's own
-first point needs only confidence 0.05 (the club tracker's 0.2 let the club's
-follow-through be taken as the ball). It fires about two frames after launch.
-`triggerLog track` prints a `leave` line after the `range impact` line.
+the step must be a ball's speed.
+
+The step does not fire on its own (#426). On firmware 1.0.5 and 1.0.6 it fired
+on returns that were not the ball, 23-69 ms early and in the backswing: a ridge
+beside the band and a noise peak make one step at a ball's speed. So the step
+starts a candidate, and the rule fires once the candidate is seen again going
+on, in 2 of the next 3 frames (`confirmHits` of `confirmFrames`). A return
+carries the candidate on when it is further out than its newest point by at
+least half of what its line says and by no more than a 90 m/s ball, and lies
+within 1.5 bins of the line (`confirmBins`). Two measurements shape that. The
+line from the start runs slow, because the start is the ball still at rest for
+part of its frame, or its ridge showing past the band's edge (1.9 bins a frame
+on a ball that then flew 3.4): until a confirming return has joined, a return
+may be ahead of the line by any amount, and after that the line runs between
+flight points only. And the ball fades as it goes, to 3.7-7.3 times the median
+two to four frames out, so while a candidate waits its returns are read at
+4x (`confirmSnr`) instead of 6x. On those frames the stretch the rule reads
+follows the candidate's line (`l3_scan_leave_follow`), ten bins as before; a
+driver's ball is past the band's ten on its second frame. A candidate that is
+not seen again is dropped. `confirmFrames` 0 is the rule as it was.
+
+The rule needs the ball on more than one frame. At 3 ms frames with the band
+set short of the ball it can show past the band on one frame only: of the
+twenty 2026-08-24 kiosk recordings at that day's tee bin, the two swings no
+club rule fires on fired on the step and do not fire now.
+
+Impact is dated by running the flight points' line back to the band's centre.
+By then the departing ball is too smeared for the ball tracker to start on, so
+the points the fallback was confirmed on (up to four) seed the flight
+(`l3_ball_track_seed`), whichever rule dated impact, and so do a waiting
+candidate's two when a club rule fires first; the ball tracker's own first
+point needs only confidence 0.05 (the club tracker's 0.2 let the club's
+follow-through be taken as the ball). On the 71 sound-frozen swings with a
+ball it fires a median of 4 frames after the labelled launch, at most 7 (3 and
+5 on the step alone). `triggerLog track` prints a `leave` line after the
+`range impact` line, with the candidate's point count and how many candidates
+were dropped (`points=`, `unconfirmed_n=`). The candidate's points take 184 B
+of DATA_RAM (418 B left).
 
 #### The scan plan: fitting the 3 ms frame
 
@@ -1280,7 +1362,7 @@ matching host-parser change and regression tests in the same commit.
 | `firmware/iwr6843/mss.cfg` | SYS/BIOS configuration |
 | `firmware/iwr6843/mss_linker.cmd` | Places the ring and optional scratch buffers in L3 RAM |
 | `firmware/Makefile` | Toolchain setup and production firmware build target |
-| `firmware/releases/` | Versioned release images (current: v1.0.6), plus test and bisect images |
+| `firmware/releases/` | Versioned release images (current: v1.0.7), plus test and bisect images |
 | `firmware/flash_iwr6843.py` | Pi-compatible IWR6843 ROM bootloader client |
 | `config/iwr6843_l3dump_wide_24f2ms_53bin_iq16_window_hann.cfg` | Default wide IQ16 capture profile: 2 ms frames, Hann range window |
 | `config/iwr6843_l3dump_wide_24f3ms_53bin_iq16.cfg` | Wide IQ16 at 3 ms, the fallback to the 2 ms Hann default |
@@ -1559,7 +1641,7 @@ Leave the board in flash mode and run:
 
 ```bash
 uv run python firmware/flash_iwr6843.py \
-  firmware/releases/openflight_iwr6843_v1.0.6.bin \
+  firmware/releases/openflight_iwr6843_v1.0.7.bin \
   --port /dev/ttyUSB0
 ```
 
@@ -1737,10 +1819,10 @@ Also check:
 | Probe receives no ROM response | Wrong CP2105 interface or RESET timing | Use Enhanced/UARTA, type `READY`, then RESET only when prompted |
 | Flash fails after erase | Image transfer was interrupted | Leave flash mode enabled and rerun the full flash command; the ROM bootloader remains available |
 | No CLI after flashing | Board remains in flash mode or was not reset | Restore functional switches and press RESET |
-| Server rejects `captureFormat`, `iq8Scale`, or `phaseCaptureCfg` | Older firmware is flashed | Flash `openflight_iwr6843_v1.0.6.bin`, reset in functional mode, and retry |
+| Server rejects `captureFormat`, `iq8Scale`, or `phaseCaptureCfg` | Older firmware is flashed | Flash `openflight_iwr6843_v1.0.7.bin`, reset in functional mode, and retry |
 | Dump length differs from the selected profile | Wrong config, interrupted UART transfer, or stale process | Verify firmware SHA-256, use Enhanced/UARTA, stop serial owners, reset, and retry |
 | Dense profile reports sustained `hwa_missed`, `iq8_overrun`, or `iq8_edma_err` | The requested cadence exceeds processing time or EDMA packing failed | Return to the wide profile and inspect `stats`; do not trust descriptor cadence from a missed-frame run |
-| `openflight-firmware query` reports an unversioned image | The flashed image predates `stats version` | Flash `firmware/releases/openflight_iwr6843_v1.0.6.bin` (or build a versioned release) |
+| `openflight-firmware query` reports an unversioned image | The flashed image predates `stats version` | Flash `firmware/releases/openflight_iwr6843_v1.0.7.bin` (or build a versioned release) |
 | Build stops with `... already exists` | `firmware/VERSION` was not bumped since the last release | `make -C firmware bump-version PART=patch`, then rebuild |
 | First run works but restart hangs | Retired v1 image or incomplete shutdown | Flash the current release image and reset in functional mode |
 

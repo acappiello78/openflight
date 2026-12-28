@@ -324,6 +324,13 @@ class Shot:
         repr=False,
         compare=False,
     )
+    # Transient inputs of the debug panel's "Last shot" block
+    # (debug_diagnostics.build_shot_diagnostics): what the rolling-buffer
+    # monitor kept of the OPS capture (impact against the trigger, clipped
+    # share) and what the server kept of the IWR capture (fire record, no-ball
+    # decision, host measurement). Excluded from websocket/session serializers.
+    ops_capture_debug: dict | None = field(default=None, repr=False, compare=False)
+    iwr6843_capture_debug: dict | None = field(default=None, repr=False, compare=False)
     spin_axis_deg: Optional[float] = None  # Spin axis tilt: 0=backspin, +right(fade), -left(draw)
     inclinometer: Optional[dict] = None  # Stable enclosure orientation used for this shot
     iwr6843_geometry: Optional[dict] = None  # Bay measures (tee, net, heights) this shot used
