@@ -33,10 +33,17 @@ openflight_args=(
     # OPS243 sulla UART del Pi
     --radar-port /dev/ttyAMA0
 
-    # IWR6843. Tee, rete, palla e tappetino si inseriscono sullo schermo.
+    # IWR6843. Tee, rete, palla e tappetino si correggono sullo schermo.
     --iwr6843
     --iwr6843-tilt-deg 10.0
     --iwr6843-radar-height-m 0.054
+    # Misure di partenza sullo schermo: palla a 180 cm dal bordo del fronte radar
+    # (centro della fascia 1,7-2,0 m consigliata per il radar), sul tappetino
+    # senza tee, campo aperto ("No net"). Tappetino a livello dell'unità.
+    # Qui i valori partono dalla faccia del radar: il programma aggiunge 27 mm.
+    --iwr6843-tee-m 1.829
+    --iwr6843-net-m 45.008
+    --iwr6843-ball-height-m 0.021
     # Angolo di lancio calcolato sul Pi, come prima; il firmware riempie i vuoti
     --iwr6843-host-angles
 
