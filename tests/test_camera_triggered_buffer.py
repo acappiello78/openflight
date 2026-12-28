@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -707,3 +708,142 @@ def test_vertical_crop_update_rejects_unsafe_or_unaligned_offsets(tmp_path, offs
 
     with pytest.raises(ValueError, match="vertical crop"):
         runtime.update_vertical_crop(offset)
+
+
+class LitCamera:
+    """Fake camera whose image follows the light and the applied controls."""
+
+    def __init__(self, runtime, light):
+        self.runtime = runtime
+        self.light = light
+        self.controls = []
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._stream, daemon=True)
+
+    def set_controls(self, controls):
+        self.controls.append((controls["ExposureTime"], controls["AnalogueGain"]))
+
+    def start(self):
+        self._thread.start()
+
+    def close(self):
+        self._stop.set()
+        self._thread.join(timeout=1.0)
+
+    def _stream(self):
+        scene = np.tile(np.linspace(0.4, 1.0, 320), (200, 1))
+        index = 0
+        while not self._stop.wait(0.002):
+            index += 1
+            settings = self.runtime.settings
+            image = np.clip(scene * self.light * settings.exposure_us * settings.gain, 0, 255)
+            self.runtime._ring.add_frame(
+                CameraFrame(
+                    image=image.astype(np.uint8),
+                    sensor_timestamp_ns=index,
+                    host_timestamp_ns=time.monotonic_ns(),
+                    exposure_us=settings.exposure_us,
+                    analogue_gain=settings.gain,
+                )
+            )
+            self.runtime._ring.pop_capture()
+
+
+@pytest.fixture
+def lit_runtime(tmp_path, monkeypatch):
+    monkeypatch.setattr(capture_runtime, "AUTO_EXPOSURE_MONITOR_INTERVAL_S", 0.02)
+    monkeypatch.setattr(capture_runtime, "AUTO_EXPOSURE_STARTUP_SETTLE_S", 0.05)
+    monkeypatch.setattr(capture_runtime, "AUTO_EXPOSURE_SAMPLE_WINDOW_S", 0.02)
+    runtime = CameraCaptureRuntime(
+        output_dir=tmp_path,
+        settings=CameraCaptureSettings(
+            fps=488.0, pre_ms=10.0, post_ms=10.0, exposure_us=300, gain=5.0
+        ),
+    )
+    camera = LitCamera(runtime, light=180.0 / 1500.0)
+    runtime._camera = camera
+    runtime._running = True
+    camera.start()
+    runtime._wait_for_prebuffer()
+    runtime._start_auto_exposure()
+    runtime._start_auto_exposure_monitor()
+    yield runtime, camera
+    runtime._auto_exposure_stop.set()
+    runtime._auto_exposure_monitor.join(timeout=3.0)
+    camera.close()
+
+
+def wait_until(condition, timeout_s=3.0):
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_exposure_follows_the_light_between_shots(lit_runtime):
+    runtime, camera = lit_runtime
+    assert runtime.camera_analysis_eligible
+    assert camera.controls == []
+
+    camera.light *= 8.0
+    assert wait_until(lambda: camera.controls and runtime.camera_analysis_eligible)
+    assert runtime.settings.exposure_us * runtime.settings.gain < 1500
+
+    darker_changes = len(camera.controls)
+    camera.light /= 8.0
+    assert wait_until(
+        lambda: len(camera.controls) > darker_changes and runtime.camera_analysis_eligible
+    )
+
+
+def test_exposure_does_not_change_right_after_a_trigger(lit_runtime):
+    runtime, camera = lit_runtime
+    assert wait_until(runtime.notify_trigger)
+
+    camera.light *= 8.0
+    time.sleep(0.5)
+
+    assert camera.controls == []
+
+
+def test_trigger_does_not_wait_for_the_light_sample(tmp_path, monkeypatch):
+    sampling = threading.Event()
+    finish_sampling = threading.Event()
+    runtime = CameraCaptureRuntime(
+        output_dir=tmp_path,
+        settings=CameraCaptureSettings(fps=488.0, pre_ms=1.0, post_ms=10.0),
+    )
+    runtime._running = True
+    runtime._ring.add_frame(
+        CameraFrame(
+            image=np.full((200, 320), 252, dtype=np.uint8),
+            sensor_timestamp_ns=1,
+            host_timestamp_ns=2,
+            exposure_us=1000,
+            analogue_gain=4.0,
+        )
+    )
+
+    def slow_sample():
+        sampling.set()
+        assert finish_sampling.wait(timeout=1.0)
+        return np.full((200, 320), 252, dtype=np.uint8)
+
+    monkeypatch.setattr(runtime, "_flicker_robust_sample", slow_sample)
+    decisions = []
+    thread = threading.Thread(
+        target=lambda: decisions.append(runtime._run_auto_exposure_cycle(monitoring=True))
+    )
+    thread.start()
+    assert sampling.wait(timeout=1.0)
+
+    started = time.monotonic()
+    assert runtime.notify_trigger()
+    elapsed = time.monotonic() - started
+    finish_sampling.set()
+    thread.join(timeout=1.0)
+
+    assert elapsed < 0.05
+    assert decisions == [None]

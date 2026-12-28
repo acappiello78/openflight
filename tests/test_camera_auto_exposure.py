@@ -184,3 +184,76 @@ def test_startup_attempt_limit_requires_lighting_change():
 )
 def test_motion_blur_risk(exposure_us, expected):
     assert motion_blur_risk(exposure_us) == expected
+
+
+def lock_at(policy, status, recommendation, step, **levels):
+    """Settle the policy on one terminal decision."""
+    return policy.evaluate(
+        observation(status, recommendation, **levels),
+        exposure_us=step.exposure_us,
+        gain=step.gain,
+    )
+
+
+def test_reconsider_changes_exposure_only_after_consecutive_samples_agree():
+    policy = AutoExposurePolicy(fps=488.0, change_confirmations=3)
+    ready = lock_at(policy, "good", "hold", EXPOSURE_STEPS[5])
+    bright = observation("too_bright", "darker", median=230.0, p90=255.0)
+    controls = {"exposure_us": EXPOSURE_STEPS[5].exposure_us, "gain": EXPOSURE_STEPS[5].gain}
+
+    assert policy.reconsider(bright, **controls) is ready
+    assert policy.reconsider(bright, **controls) is ready
+    changed = policy.reconsider(bright, **controls)
+
+    assert changed.status == "adjusting"
+    assert changed.analysis_eligible is False
+    assert changed.target.signal < EXPOSURE_STEPS[5].signal
+
+
+def test_reconsider_ignores_something_passing_through_the_view():
+    policy = AutoExposurePolicy(fps=488.0, change_confirmations=3)
+    step = EXPOSURE_STEPS[5]
+    controls = {"exposure_us": step.exposure_us, "gain": step.gain}
+    lock_at(policy, "good", "hold", step)
+    dark = observation("too_dark", "brighter", median=15.0, p90=40.0)
+
+    for _ in range(4):
+        policy.reconsider(dark, **controls)
+        policy.reconsider(dark, **controls)
+        decision = policy.reconsider(observation("good", "hold"), **controls)
+
+    assert decision.status == "ready"
+    assert not decision.should_apply
+
+
+def test_reconsider_restores_analysis_when_the_light_becomes_usable():
+    policy = AutoExposurePolicy(fps=488.0, change_confirmations=3)
+    step = EXPOSURE_STEPS[0]
+    controls = {"exposure_us": step.exposure_us, "gain": step.gain}
+    failed = lock_at(policy, "too_bright", "darker", step, median=250.0, p90=255.0)
+    assert failed.status == "lighting_required"
+
+    statuses = [policy.reconsider(observation("marginal", "darker"), **controls) for _ in range(3)]
+
+    assert [decision.status for decision in statuses] == [
+        "lighting_required",
+        "lighting_required",
+        "ready",
+    ]
+    assert statuses[-1].analysis_eligible is True
+
+
+def test_reconsider_stays_put_at_the_end_of_the_ladder():
+    policy = AutoExposurePolicy(fps=488.0, change_confirmations=1)
+    step = EXPOSURE_STEPS[0]
+    lock_at(policy, "too_bright", "darker", step, median=250.0, p90=255.0)
+
+    decision = policy.reconsider(
+        observation("too_bright", "darker", median=240.0, p90=255.0),
+        exposure_us=step.exposure_us,
+        gain=step.gain,
+    )
+
+    assert decision.status == "lighting_required"
+    assert not decision.should_apply
+    assert decision.observation.median == 240.0

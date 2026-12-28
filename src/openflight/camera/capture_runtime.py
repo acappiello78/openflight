@@ -40,6 +40,11 @@ CameraCaptureStream = Literal["raw", "main-y"]
 RASPBERRY_PI_DIST_PACKAGES = Path("/usr/lib/python3/dist-packages")
 OV9281_VERTICAL_OFFSET_PATH = Path("/sys/module/ov9282/parameters/strip_y_offset")
 AUTO_EXPOSURE_STARTUP_SETTLE_S = 0.3
+AUTO_EXPOSURE_MONITOR_INTERVAL_S = 3.0
+# Leave the view alone while the player follows through.
+AUTO_EXPOSURE_TRIGGER_QUIET_S = 2.0
+# Keep a scene that no setting suits from cycling through the ladder.
+AUTO_EXPOSURE_RETRY_S = 60.0
 AUTO_EXPOSURE_SAMPLE_FRAMES = 8
 AUTO_EXPOSURE_SAMPLE_WINDOW_S = 0.06
 
@@ -237,6 +242,9 @@ class CameraCaptureRuntime:
         self._reconfigure_lock = threading.Lock()
         self._auto_exposure_policy = AutoExposurePolicy(fps=self.settings.fps)
         self._auto_exposure_stop = threading.Event()
+        self._auto_exposure_monitor: threading.Thread | None = None
+        self._trigger_count = 0
+        self._last_trigger_monotonic: float | None = None
         self._auto_exposure_lock = threading.Lock()
         self._auto_exposure_decision = AutoExposureDecision(
             status="unavailable",
@@ -297,6 +305,7 @@ class CameraCaptureRuntime:
             if self.settings.auto_exposure:
                 self._start_auto_exposure()
                 self._refill_locked_exposure_prebuffer()
+                self._start_auto_exposure_monitor()
             if self._use_gpio_trigger:
                 self._start_gpio_trigger()
         except Exception:
@@ -316,6 +325,9 @@ class CameraCaptureRuntime:
         """Stop camera capture and release hardware resources."""
         self._running = False
         self._auto_exposure_stop.set()
+        if self._auto_exposure_monitor is not None:
+            self._auto_exposure_monitor.join(timeout=3.0)
+            self._auto_exposure_monitor = None
         if self._button is not None:
             self._button.close()
             self._button = None
@@ -534,6 +546,8 @@ class CameraCaptureRuntime:
             if not accepted:
                 logger.debug("[CAMERA] Ignoring trigger edge while capture is busy")
                 return False
+            self._trigger_count += 1
+            self._last_trigger_monotonic = time.monotonic()
             self._trigger_epochs.put(trigger_epoch)
             self._trigger_auto_exposure.put(self.auto_exposure_status())
             return True
@@ -584,13 +598,13 @@ class CameraCaptureRuntime:
         self._wait_for_prebuffer()
 
     def _start_auto_exposure(self) -> None:
-        """Calibrate once before arming shot capture, then lock the controls."""
+        """Calibrate before arming shot capture."""
         self._auto_exposure_policy.reset()
         self._auto_exposure_stop.clear()
         self._auto_exposure_loop()
 
     def _auto_exposure_loop(self) -> None:
-        """Converge startup controls and return without steady-state monitoring."""
+        """Converge startup controls and return once they are settled."""
         while self._running and not self._auto_exposure_stop.is_set():
             try:
                 decision = self._run_auto_exposure_cycle()
@@ -612,6 +626,43 @@ class CameraCaptureRuntime:
                 return
             if self._auto_exposure_stop.wait(AUTO_EXPOSURE_STARTUP_SETTLE_S):
                 return
+
+    def _start_auto_exposure_monitor(self) -> None:
+        """Keep checking the light between shots."""
+        self._auto_exposure_monitor = threading.Thread(
+            target=self._auto_exposure_monitor_loop,
+            name="camera-auto-exposure",
+            daemon=True,
+        )
+        self._auto_exposure_monitor.start()
+
+    def _auto_exposure_monitor_loop(self) -> None:
+        """Re-run exposure convergence when the light has changed for good."""
+        converging = False
+        delay_s = AUTO_EXPOSURE_MONITOR_INTERVAL_S
+        while not self._auto_exposure_stop.wait(delay_s):
+            delay_s = AUTO_EXPOSURE_MONITOR_INTERVAL_S
+            last_trigger = self._last_trigger_monotonic
+            if (
+                last_trigger is not None
+                and time.monotonic() - last_trigger < AUTO_EXPOSURE_TRIGGER_QUIET_S
+            ):
+                continue
+            try:
+                decision = self._run_auto_exposure_cycle(monitoring=True)
+            except Exception:  # pylint: disable=broad-exception-caught
+                if not self._auto_exposure_stop.is_set():
+                    logger.warning("[CAMERA] Exposure check failed", exc_info=True)
+                continue
+            if decision is None:
+                continue
+            if decision.should_apply:
+                converging = True
+                delay_s = AUTO_EXPOSURE_STARTUP_SETTLE_S
+            elif converging:
+                converging = False
+                if decision.status == "lighting_required":
+                    delay_s = AUTO_EXPOSURE_RETRY_S
 
     def _flicker_robust_sample(self) -> np.ndarray:
         """Per-pixel maximum over a few consecutive frames for the lighting check.
@@ -636,16 +687,32 @@ class CameraCaptureRuntime:
             return images[0]
         return np.max(np.stack(images), axis=0)
 
-    def _run_auto_exposure_cycle(self) -> AutoExposureDecision | None:
-        """Measure one stable frame and apply the policy's requested control step."""
+    def _run_auto_exposure_cycle(self, *, monitoring: bool = False) -> AutoExposureDecision | None:
+        """Measure one stable frame and apply the policy's requested control step.
+
+        The sample is taken before the trigger lock: sampling lasts tens of
+        milliseconds and a shot's trigger must never wait for it. A sample that
+        a trigger interrupted is thrown away.
+        """
+        trigger_count = self._trigger_count
+        sample = None if self._ring.capture_busy else self._flicker_robust_sample()
+        observation = measure_exposure(sample) if sample is not None else None
         with self._trigger_exposure_lock:
-            if self._ring.capture_busy:
+            if (
+                observation is None
+                or self._ring.capture_busy
+                or self._trigger_count != trigger_count
+            ):
                 with self._auto_exposure_lock:
                     self._auto_exposure_capture_deferred = True
                 return None
 
-            observation = measure_exposure(self._flicker_robust_sample())
-            decision = self._auto_exposure_policy.evaluate(
+            check = (
+                self._auto_exposure_policy.reconsider
+                if monitoring
+                else self._auto_exposure_policy.evaluate
+            )
+            decision = check(
                 observation,
                 exposure_us=self.settings.exposure_us,
                 gain=self.settings.gain,
@@ -655,24 +722,36 @@ class CameraCaptureRuntime:
                     exposure_us=decision.target.exposure_us,
                     gain=decision.target.gain,
                 )
-                logger.info(
-                    "[CAMERA] Auto exposure: %s -> %dus gain %.1f (%s)",
-                    observation.status,
-                    decision.target.exposure_us,
-                    decision.target.gain,
-                    decision.message,
-                )
-            elif decision.status == "lighting_required":
-                logger.warning("[CAMERA] %s", decision.message)
 
             checked_at = time.time()
             with self._auto_exposure_lock:
+                previous_status = self._auto_exposure_decision.status
                 self._auto_exposure_decision = decision
                 self._auto_exposure_capture_deferred = False
                 self._auto_exposure_last_check_epoch = checked_at
                 if decision.should_apply:
                     self._auto_exposure_last_adjustment_epoch = checked_at
-        if decision.status == "ready" and observation.status == "good":
+
+        if decision.should_apply:
+            logger.info(
+                "[CAMERA] Auto exposure: %s -> %dus gain %.1f (%s)",
+                observation.status,
+                decision.target.exposure_us,
+                decision.target.gain,
+                decision.message,
+            )
+        elif decision.status != previous_status:
+            if decision.status == "lighting_required":
+                logger.warning("[CAMERA] %s", decision.message)
+            if monitoring:
+                logger.info(
+                    "[CAMERA] Exposure rechecked: %dus gain %.1f (%s)",
+                    self.settings.exposure_us,
+                    self.settings.gain,
+                    decision.status,
+                )
+        # The locked decision may predate this sample while a change is being confirmed.
+        if decision.status == "ready" and decision.observation.status == "good":
             self._persist_auto_exposure_controls()
         return decision
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Literal
 
 import numpy as np
@@ -43,6 +43,8 @@ class ExposureStep:
 
 
 EXPOSURE_STEPS = (
+    ExposureStep(50, 1.0, "Direct sun"),
+    ExposureStep(100, 1.0),
     ExposureStep(100, 2.0),
     ExposureStep(150, 3.0),
     ExposureStep(200, 3.0),
@@ -198,27 +200,37 @@ def motion_blur_risk(exposure_us: int) -> Literal["low", "elevated", "high"]:
 
 
 class AutoExposurePolicy:
-    """Choose startup exposure steps and lock the first terminal decision."""
+    """Converge exposure at startup, then hold it until the light really changes.
+
+    ``evaluate`` locks its first terminal decision. ``reconsider`` is the
+    between-shots check: it reopens that decision only after several
+    consecutive samples ask for the same thing, so a club or a person passing
+    through the view does not move the exposure.
+    """
 
     def __init__(
         self,
         *,
         fps: float,
-        startup_max_adjustments: int = 3,
+        startup_max_adjustments: int = 5,
+        change_confirmations: int = 3,
     ):
         if startup_max_adjustments < 1:
             raise ValueError("startup_max_adjustments must be positive")
+        if change_confirmations < 1:
+            raise ValueError("change_confirmations must be positive")
         self.steps = exposure_steps_for_fps(fps)
         self.startup_max_adjustments = startup_max_adjustments
-        self._startup = True
-        self._startup_adjustments = 0
-        self._locked_decision: AutoExposureDecision | None = None
+        self.change_confirmations = change_confirmations
+        self._reset_startup_state()
 
     def _reset_startup_state(self) -> None:
         """Enter startup convergence and clear any prior locked result."""
         self._startup = True
         self._startup_adjustments = 0
         self._locked_decision: AutoExposureDecision | None = None
+        self._pending_change: str | None = None
+        self._pending_count = 0
 
     def reset(self) -> None:
         """Unlock the policy for a new camera startup."""
@@ -266,6 +278,47 @@ class AutoExposurePolicy:
             return self._locked_decision
 
         return self._startup_decision(observation, current_index)
+
+    def reconsider(
+        self,
+        observation: ExposureObservation,
+        *,
+        exposure_us: int,
+        gain: float,
+    ) -> AutoExposureDecision:
+        """Check the locked decision against the light between shots."""
+        locked = self._locked_decision
+        if locked is None:
+            return self.evaluate(observation, exposure_us=exposure_us, gain=gain)
+        if not observation.sample_available:
+            return locked
+
+        current_index = self._nearest_step_index(exposure_us, gain)
+        if observation.acceptable:
+            wanted = "ready"
+        elif self._startup_target_index(observation, current_index) == current_index:
+            wanted = "lighting_required"
+        else:
+            wanted = observation.recommendation
+
+        if wanted == locked.status:
+            self._pending_change = None
+            self._pending_count = 0
+            message = (
+                observation.message if wanted == "ready" else self._lighting_message(observation)
+            )
+            self._locked_decision = replace(locked, observation=observation, message=message)
+            return self._locked_decision
+
+        if wanted != self._pending_change:
+            self._pending_change = wanted
+            self._pending_count = 0
+        self._pending_count += 1
+        if self._pending_count < self.change_confirmations:
+            return locked
+
+        self._reset_startup_state()
+        return self.evaluate(observation, exposure_us=exposure_us, gain=gain)
 
     def _startup_decision(
         self,
