@@ -54,6 +54,7 @@ openflight_args=(
     # Camera OV9281 (montata dritta: niente rotate-180)
     --camera-capture
     --camera-shot-analysis
+    --camera-flight-launch
     --camera-capture-width 320
     --camera-capture-height 200
     --camera-capture-fps 450

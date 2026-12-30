@@ -1777,6 +1777,7 @@ def init_camera_capture(
     horizontal_offset_deg: float,
     use_gpio_trigger: bool,
     shot_analysis_enabled: bool = False,
+    flight_focal_px: float | None = None,
     camera_cpu_core: int | tuple[int, ...] | None = (2, 3),
     camera_in_process: bool = False,
 ) -> bool:
@@ -1862,6 +1863,7 @@ def init_camera_capture(
             "mount_height_m": mount_height_m,
             "lateral_offset_m": lateral_offset_m,
             "horizontal_offset_deg": horizontal_offset_deg,
+            "flight_focal_px": flight_focal_px,
             "alignment_x_pct": 50.0,
             "alignment_y_pct": 50.0,
         }
@@ -4631,9 +4633,99 @@ def _fuse_camera_ball_flight(
         )
 
 
+# Matched to the radar on one unit, never to a launch monitor.
+CAMERA_FLIGHT_CONFIDENCE = 0.7
+
+
+def _apply_camera_flight_launch(shot: Shot, camera_capture) -> bool:
+    """Take both launch angles from the ball's flight in the clip, when it is clear.
+
+    Opt-in (``--camera-flight-launch``). Anything short of an accepted flight
+    leaves the shot untouched, so the radar's own angles stay.
+    """
+    focal_px = camera_capture_config.get("flight_focal_px")
+    if not focal_px or camera_capture is None or iwr6843_runtime is None:
+        return False
+    try:
+        from openflight.camera.flight_launch import (  # noqa: PLC0415
+            FlightGeometry,
+            estimate_flight_launch,
+        )
+
+        calibration = iwr6843_runtime.calibration
+        archive = _load_camera_capture_archive(camera_capture)
+        if archive is None or calibration.tee_range_m is None:
+            logger.info("[SERVER] Camera flight launch: no clip or tee distance, radar kept")
+            return False
+        # The lens is at the enclosure front; the live range is from the antenna.
+        tee_from_front_m = float(calibration.tee_range_m) - float(
+            iwr6843_runtime_config.get("array_depth_m", 0.0)
+        )
+        frames = archive["frames"]
+        crop_offset_px = 0
+        if camera_capture_runtime is not None:
+            crop_offset_px = int(
+                camera_capture_runtime.vertical_crop_status().get("vertical_offset_px", 0)
+            )
+        launch = estimate_flight_launch(
+            frames,
+            archive["host_timestamp_ns"],
+            trigger_ns=int(archive["trigger_host_timestamp_ns"]),
+            geometry=FlightGeometry(
+                camera_height_m=float(camera_capture_config["mount_height_m"]),
+                tee_forward_m=tee_from_front_m,
+                ball_height_m=float(calibration.tee_ball_height_m),
+                focal_px=float(focal_px),
+                center_x_px=frames.shape[2] / 2.0,
+                center_y_px=frames.shape[1] / 2.0 - crop_offset_px,
+            ),
+            ball_speed_mph=shot.ball_speed_raw_mph or shot.ball_speed_mph,
+        )
+        logger.info(
+            "[SERVER] Camera flight launch: %s vertical=%s horizontal=%s points=%d "
+            "residual=%s (radar vertical=%s horizontal=%s)",
+            launch.status,
+            launch.vertical_deg,
+            launch.horizontal_deg,
+            launch.points,
+            launch.residual_px,
+            shot.launch_angle_vertical,
+            shot.launch_angle_horizontal,
+        )
+        if not launch.accepted:
+            return False
+        horizontal_deg = launch.horizontal_deg
+        if camera_capture_config.get("mirror_horizontal"):
+            horizontal_deg = -horizontal_deg
+        horizontal_deg += float(camera_capture_config.get("horizontal_offset_deg", 0.0))
+        shot.launch_angle_vertical = round(launch.vertical_deg, 1)
+        shot.launch_angle_vertical_confidence = CAMERA_FLIGHT_CONFIDENCE
+        shot.launch_angle_vertical_source = "camera"
+        shot.launch_angle_horizontal = round(horizontal_deg, 1)
+        shot.launch_angle_horizontal_confidence = CAMERA_FLIGHT_CONFIDENCE
+        shot.launch_angle_horizontal_source = "camera"
+        shot.launch_angle_confidence = CAMERA_FLIGHT_CONFIDENCE
+        shot.angle_source = "camera"
+        shot.experimental_camera_horizontal_deg = shot.launch_angle_horizontal
+        shot.experimental_camera_horizontal_confidence = CAMERA_FLIGHT_CONFIDENCE
+        shot.experimental_camera_horizontal_status = "camera_flight"
+        return True
+    except Exception as error:  # pylint: disable=broad-exception-caught
+        logger.warning("[SERVER] Camera flight launch error: %s", error, exc_info=True)
+        log_session_error(
+            "Camera flight launch failed",
+            component="camera_capture",
+            context={"stage": "flight_launch", "ball_speed_mph": shot.ball_speed_mph},
+            exc=error,
+        )
+        return False
+
+
 def _fuse_camera_measurements(shot: Shot, camera_capture) -> float:
     """Decode one camera clip and share it across all live estimators."""
     analysis_started = time.perf_counter()
+    # Before the lighting check: a dark ball on a bright sky is a good clip here.
+    flight_applied = _apply_camera_flight_launch(shot, camera_capture)
     captured_auto_exposure = (
         camera_capture.metadata.get("auto_exposure")
         if camera_capture is not None
@@ -4650,9 +4742,10 @@ def _fuse_camera_measurements(shot: Shot, camera_capture) -> float:
         )
     )
     if not analysis_eligible:
-        shot.experimental_camera_horizontal_status = "rejected_lighting_quality"
-        shot.experimental_camera_horizontal_deg = None
-        shot.experimental_camera_horizontal_confidence = None
+        if not flight_applied:
+            shot.experimental_camera_horizontal_status = "rejected_lighting_quality"
+            shot.experimental_camera_horizontal_deg = None
+            shot.experimental_camera_horizontal_confidence = None
         shot.experimental_camera_iwr_delta_deg = None
         shot.experimental_fused_attack_angle_deg = None
         shot.experimental_fused_club_path_deg = None
@@ -4660,7 +4753,8 @@ def _fuse_camera_measurements(shot: Shot, camera_capture) -> float:
         shot.experimental_fused_attack_angle_confidence = "withheld"
         shot.experimental_fused_club_path_confidence = "withheld"
         logger.warning(
-            "[SERVER] Camera analysis withheld for lighting quality; using radar fallback"
+            "[SERVER] Camera %s withheld for lighting quality",
+            "club analysis" if flight_applied else "analysis",
         )
         return (time.perf_counter() - analysis_started) * 1000.0
     camera_archive = _load_camera_capture_archive(camera_capture)
@@ -4682,12 +4776,13 @@ def _fuse_camera_measurements(shot: Shot, camera_capture) -> float:
             )
         except Exception as error:  # pylint: disable=broad-exception-caught
             logger.warning("[SERVER] Impact-aware reference ball unavailable: %s", error)
-    _fuse_camera_ball_flight(
-        shot,
-        camera_capture,
-        camera_archive,
-        reference_ball=reference_ball,
-    )
+    if not flight_applied:
+        _fuse_camera_ball_flight(
+            shot,
+            camera_capture,
+            camera_archive,
+            reference_ball=reference_ball,
+        )
     _fuse_camera_club_delivery(
         shot,
         camera_capture,
@@ -6629,6 +6724,23 @@ def main():
             "instead of the legacy camera analyzer"
         ),
     )
+    parser.add_argument(
+        "--camera-flight-launch",
+        action="store_true",
+        help=(
+            "Experimental: take both launch angles from the ball's flight in the camera clip "
+            "and keep the radar's when the flight is not clear"
+        ),
+    )
+    parser.add_argument(
+        "--camera-flight-focal-px",
+        type=float,
+        default=520.0,
+        help=(
+            "Lens focal length in captured pixels for --camera-flight-launch (default: 520, "
+            "matched to the radar on one OV9281 at 320x200)"
+        ),
+    )
     parser.add_argument("--camera-capture-width", type=int, default=640)
     parser.add_argument("--camera-capture-height", type=int, default=400)
     parser.add_argument("--camera-capture-fps", type=float, default=300.0)
@@ -7175,8 +7287,10 @@ def main():
     )
     args = parser.parse_args()
     _apply_kld7_device_defaults(args)
-    if args.camera_shot_analysis:
+    if args.camera_shot_analysis or args.camera_flight_launch:
         args.camera_capture = True
+    if args.camera_flight_focal_px <= 0:
+        parser.error("--camera-flight-focal-px must be positive")
 
     if args.trigger_threshold is not None and args.trigger_threshold < 0:
         parser.error("--trigger-threshold must be non-negative")
@@ -7458,6 +7572,7 @@ def main():
             scaler_crop=camera_capture_scaler_crop,
             use_gpio_trigger=not args.iwr6843,
             shot_analysis_enabled=args.camera_shot_analysis,
+            flight_focal_px=(args.camera_flight_focal_px if args.camera_flight_launch else None),
             camera_cpu_core=args.camera_cpu_core,
             camera_in_process=args.camera_in_process,
         ):
